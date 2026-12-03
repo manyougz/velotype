@@ -1,10 +1,9 @@
 //! Lightweight workspace panel state, file-tree scanning, and outline parsing.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context as _, Result};
 use gpui::*;
 
 use super::{BlockKind, Editor};
@@ -25,6 +24,12 @@ const WORKSPACE_PANEL_MAX_WIDTH: f32 = 360.0;
 const WORKSPACE_NODE_HEIGHT: f32 = 28.0;
 /// Additional left inset per tree depth, in pixels.
 const WORKSPACE_NODE_INDENT: f32 = 18.0;
+/// Non-hidden directory names never descended into.
+const IGNORED_DIRECTORY_NAMES: [&str; 1] = ["node_modules"];
+/// Maximum entries listed per directory before truncation.
+const MAX_DIRECTORY_ENTRIES: usize = 2000;
+/// Language-neutral label for truncated directory listings.
+const TRUNCATED_PLACEHOLDER_LABEL: &str = "…";
 
 /// The active workspace panel view.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -58,6 +63,10 @@ pub(super) struct WorkspaceTreeNode {
     kind: WorkspaceTreeKind,
     /// Descendants displayed when the node is expanded.
     children: Vec<WorkspaceTreeNode>,
+    /// Whether this directory's children still need a background scan.
+    unscanned: bool,
+    /// Directory listing failure shown beneath the node.
+    scan_error: Option<String>,
 }
 
 /// Selected file path or outline node identifier.
@@ -90,6 +99,8 @@ pub(super) struct WorkspaceState {
     expanded: HashSet<String>,
     /// Current file or heading selection.
     selected: Option<WorkspaceSelection>,
+    /// Latest pending scan request ID per directory.
+    pending_scans: HashMap<PathBuf, u64>,
 }
 
 impl Editor {
@@ -152,9 +163,6 @@ impl Editor {
 
     /// Invalidates workspace caches after the current document path changes.
     pub(super) fn sync_workspace_after_document_path_change(&mut self, cx: &mut Context<Self>) {
-        self.workspace.root = None;
-        self.workspace.file_tree = None;
-        self.workspace.file_error = None;
         self.workspace.outline_source = None;
         if self.workspace.is_open {
             self.sync_workspace_models(cx);
@@ -163,7 +171,7 @@ impl Editor {
 
     /// Refreshes both file and outline views from current editor state.
     fn sync_workspace_models(&mut self, cx: &mut Context<Self>) {
-        self.sync_workspace_file_tree();
+        self.sync_workspace_file_tree(cx);
         self.sync_workspace_outline(cx);
     }
 
@@ -172,8 +180,8 @@ impl Editor {
         self.file_path.as_ref()?.parent().map(Path::to_path_buf)
     }
 
-    /// Scans a changed root and updates the selected file path.
-    fn sync_workspace_file_tree(&mut self) {
+    /// Ensures a root node exists and starts its lazy background scan.
+    fn sync_workspace_file_tree(&mut self, cx: &mut Context<Self>) {
         let next_root = self.workspace_root_for_current_file();
         if self.workspace.root == next_root && self.workspace.file_tree.is_some() {
             self.workspace.selected = self
@@ -186,6 +194,7 @@ impl Editor {
         self.workspace.root = next_root.clone();
         self.workspace.file_tree = None;
         self.workspace.file_error = None;
+        self.workspace.pending_scans.clear();
 
         let Some(root) = next_root else {
             self.workspace.selected = None;
@@ -199,19 +208,20 @@ impl Editor {
             return;
         }
 
-        match scan_workspace_dir(&root) {
-            Ok(tree) => {
-                self.workspace.expanded.insert(tree.id.clone());
-                self.workspace.file_tree = Some(tree);
-                self.workspace.selected = self
-                    .file_path
-                    .as_ref()
-                    .map(|path| WorkspaceSelection::File(path.clone()));
-            }
-            Err(err) => {
-                self.workspace.file_error = Some(err.to_string());
-            }
-        }
+        self.workspace.file_tree = Some(WorkspaceTreeNode {
+            id: file_node_id(&root),
+            label: file_label(&root),
+            kind: WorkspaceTreeKind::Directory(root.clone()),
+            children: Vec::new(),
+            unscanned: true,
+            scan_error: None,
+        });
+        self.workspace.expanded.insert(file_node_id(&root));
+        self.workspace.selected = self
+            .file_path
+            .as_ref()
+            .map(|path| WorkspaceSelection::File(path.clone()));
+        self.request_dir_scan(root, cx);
     }
 
     /// Rebuilds the heading outline only when serialized source changed.
@@ -238,8 +248,75 @@ impl Editor {
 
     /// Toggles expansion of a directory or heading node by ID.
     fn toggle_workspace_node(&mut self, id: &str, cx: &mut Context<Self>) {
-        if !self.workspace.expanded.remove(id) {
-            self.workspace.expanded.insert(id.to_string());
+        if self.workspace.expanded.remove(id) {
+            cx.notify();
+            return;
+        }
+        self.workspace.expanded.insert(id.to_string());
+        self.request_scan_if_unscanned(id, cx);
+        cx.notify();
+    }
+
+    /// Starts a background scan for an unscanned directory node.
+    fn request_scan_if_unscanned(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(node) = find_workspace_node_mut(self.workspace.file_tree.as_mut(), id) else {
+            return;
+        };
+        if !node.unscanned {
+            return;
+        }
+        let path = match &node.kind {
+            WorkspaceTreeKind::Directory(path) => path.clone(),
+            _ => return,
+        };
+        self.request_dir_scan(path, cx);
+    }
+
+    /// Lists one directory level on a background thread.
+    fn request_dir_scan(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let request_id = {
+            let request_id = self
+                .workspace
+                .pending_scans
+                .entry(path.clone())
+                .or_insert(0);
+            *request_id += 1;
+            *request_id
+        };
+        let scan_task = cx
+            .background_executor()
+            .spawn(async move { scan_dir_level(&path) });
+        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let scan = scan_task.await;
+            let _ = this.update(cx, |editor, cx| {
+                editor.apply_dir_scan(scan, request_id, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Applies a scan result to the node still awaiting it.
+    fn apply_dir_scan(&mut self, scan: DirectoryScan, request_id: u64, cx: &mut Context<Self>) {
+        let path = scan.path.clone();
+        if self.workspace.pending_scans.get(&path).copied() != Some(request_id) {
+            return;
+        }
+        self.workspace.pending_scans.remove(&path);
+
+        let node_id = file_node_id(&path);
+        let Some(node) = find_workspace_node_mut(self.workspace.file_tree.as_mut(), &node_id)
+        else {
+            return;
+        };
+        if !node.unscanned {
+            return;
+        }
+        match scan.read_error {
+            Some(error) => node.scan_error = Some(error),
+            None => {
+                node.children = scan.children;
+                node.unscanned = false;
+            }
         }
         cx.notify();
     }
@@ -510,16 +587,48 @@ impl Editor {
         let mut elements = Vec::new();
         for node in nodes {
             elements.push(self.render_workspace_node(node, depth, theme, editor));
-            if !node.children.is_empty() && self.workspace.expanded.contains(&node.id) {
-                elements.extend(self.render_workspace_nodes(
-                    &node.children,
-                    depth + 1,
-                    theme,
-                    editor,
-                ));
+            if !self.workspace.expanded.contains(&node.id) {
+                continue;
+            }
+            match &node.kind {
+                WorkspaceTreeKind::Directory(_) if node.unscanned => match &node.scan_error {
+                    Some(error) => {
+                        elements.push(self.render_workspace_muted_row(error, depth + 1, theme))
+                    }
+                    None => {
+                        elements.push(self.render_workspace_muted_row("…", depth + 1, theme));
+                    }
+                },
+                _ if !node.children.is_empty() => {
+                    elements.extend(self.render_workspace_nodes(
+                        &node.children,
+                        depth + 1,
+                        theme,
+                        editor,
+                    ));
+                }
+                _ => {}
             }
         }
         elements
+    }
+
+    /// Renders an indented row for scan placeholders and directory errors.
+    fn render_workspace_muted_row(&self, label: &str, depth: usize, theme: &Theme) -> AnyElement {
+        let c = &theme.colors;
+        let t = &theme.typography;
+        div()
+            .h(px(WORKSPACE_NODE_HEIGHT))
+            .w_full()
+            .overflow_hidden()
+            .flex()
+            .items_center()
+            .pl(px(8.0 + depth as f32 * WORKSPACE_NODE_INDENT))
+            .pr(px(8.0))
+            .text_size(px(t.text_size * 0.9))
+            .text_color(c.dialog_muted)
+            .child(label.to_string())
+            .into_any_element()
     }
 
     /// Renders a file, directory, or heading row with its navigation handler.
@@ -533,7 +642,9 @@ impl Editor {
         let c = &theme.colors;
         let t = &theme.typography;
         let is_expanded = self.workspace.expanded.contains(&node.id);
-        let has_children = !node.children.is_empty();
+        // Directories stay expandable even before their children are scanned.
+        let has_children =
+            matches!(node.kind, WorkspaceTreeKind::Directory(_)) || !node.children.is_empty();
         let selected = match (&self.workspace.selected, &node.kind) {
             (Some(WorkspaceSelection::File(selected)), WorkspaceTreeKind::MarkdownFile(path)) => {
                 selected == path
@@ -662,28 +773,60 @@ fn is_markdown_file(path: &Path) -> bool {
         .is_some_and(|extension| extension.to_string_lossy().eq_ignore_ascii_case("md"))
 }
 
-/// Recursively scans directories, retaining directories and `.md` files.
-///
-/// Directories sort before files; entries within each group sort by lowercase label.
-fn scan_workspace_dir(path: &Path) -> Result<WorkspaceTreeNode> {
+/// One-level scan result delivered from the background thread.
+struct DirectoryScan {
+    /// Directory that was listed.
+    path: PathBuf,
+    /// Eligible entries, directories before files.
+    children: Vec<WorkspaceTreeNode>,
+    /// Failure to list the directory at all.
+    read_error: Option<String>,
+}
+
+/// Scans one directory level, retaining directories and `.md` files.
+fn scan_dir_level(path: &Path) -> DirectoryScan {
+    scan_dir_level_with_cap(path, MAX_DIRECTORY_ENTRIES)
+}
+
+/// Scans one directory level with an explicit entry cap.
+fn scan_dir_level_with_cap(path: &Path, cap: usize) -> DirectoryScan {
     let mut children = Vec::new();
-    for entry in
-        fs::read_dir(path).with_context(|| format!("failed to read '{}'", path.display()))?
-    {
-        let entry = entry?;
-        let entry_path = entry.path();
-        let file_type = entry.file_type()?;
-        if file_type.is_dir() {
-            children.push(scan_workspace_dir(&entry_path)?);
-        } else if file_type.is_file() && is_markdown_file(&entry_path) {
-            children.push(WorkspaceTreeNode {
-                id: file_node_id(&entry_path),
-                label: file_label(&entry_path),
-                kind: WorkspaceTreeKind::MarkdownFile(entry_path),
-                children: Vec::new(),
-            });
+
+    let read_error = match fs::read_dir(path) {
+        Ok(entries) => {
+            for entry in entries.flatten() {
+                let entry_path = entry.path();
+                let Ok(file_type) = entry.file_type() else {
+                    continue;
+                };
+                let label = file_label(&entry_path);
+                if label.starts_with('.') || IGNORED_DIRECTORY_NAMES.contains(&label.as_str()) {
+                    continue;
+                }
+                if file_type.is_dir() {
+                    children.push(WorkspaceTreeNode {
+                        id: file_node_id(&entry_path),
+                        label,
+                        kind: WorkspaceTreeKind::Directory(entry_path),
+                        children: Vec::new(),
+                        unscanned: true,
+                        scan_error: None,
+                    });
+                } else if file_type.is_file() && is_markdown_file(&entry_path) {
+                    children.push(WorkspaceTreeNode {
+                        id: file_node_id(&entry_path),
+                        label,
+                        kind: WorkspaceTreeKind::MarkdownFile(entry_path),
+                        children: Vec::new(),
+                        unscanned: false,
+                        scan_error: None,
+                    });
+                }
+            }
+            None
         }
-    }
+        Err(err) => Some(err.to_string()),
+    };
 
     children.sort_by(|left, right| {
         let left_dir = matches!(left.kind, WorkspaceTreeKind::Directory(_));
@@ -693,12 +836,28 @@ fn scan_workspace_dir(path: &Path) -> Result<WorkspaceTreeNode> {
             .then_with(|| left.label.to_lowercase().cmp(&right.label.to_lowercase()))
     });
 
-    Ok(WorkspaceTreeNode {
-        id: file_node_id(path),
-        label: file_label(path),
-        kind: WorkspaceTreeKind::Directory(path.to_path_buf()),
+    if children.len() > cap {
+        children.truncate(cap);
+        children.push(truncated_placeholder_node(path));
+    }
+
+    DirectoryScan {
+        path: path.to_path_buf(),
         children,
-    })
+        read_error,
+    }
+}
+
+/// Builds the language-neutral node appended to truncated listings.
+fn truncated_placeholder_node(path: &Path) -> WorkspaceTreeNode {
+    WorkspaceTreeNode {
+        id: format!("{}#truncated", file_node_id(path)),
+        label: TRUNCATED_PLACEHOLDER_LABEL.to_string(),
+        kind: WorkspaceTreeKind::Directory(path.to_path_buf()),
+        children: Vec::new(),
+        unscanned: false,
+        scan_error: None,
+    }
 }
 
 /// Uses the final path component as the displayed file or directory name.
@@ -711,6 +870,23 @@ fn file_label(path: &Path) -> String {
 /// Builds a path-based ID shared by file and directory nodes.
 fn file_node_id(path: &Path) -> String {
     format!("file:{}", path.to_string_lossy())
+}
+
+/// Finds a file-tree node by ID, searching the root subtree.
+fn find_workspace_node_mut<'a>(
+    root: Option<&'a mut WorkspaceTreeNode>,
+    id: &str,
+) -> Option<&'a mut WorkspaceTreeNode> {
+    let root = root?;
+    if root.id == id {
+        return Some(root);
+    }
+    for child in &mut root.children {
+        if let Some(found) = find_workspace_node_mut(Some(child), id) {
+            return Some(found);
+        }
+    }
+    None
 }
 
 /// Hashes a node ID for GPUI element identity.
@@ -796,6 +972,8 @@ fn build_outline_tree(markdown: &str) -> Vec<WorkspaceTreeNode> {
                 level,
             },
             children: Vec::new(),
+            unscanned: false,
+            scan_error: None,
         };
 
         let siblings = if let Some((_, parent_path)) = stack.last() {
@@ -848,7 +1026,7 @@ fn is_closing_fence(trimmed: &str, marker: char, len: usize) -> bool {
 mod tests {
     use super::{
         WorkspaceSelection, WorkspaceState, WorkspaceTreeKind, build_outline_tree,
-        prune_outline_state, scan_workspace_dir, source_line_start,
+        prune_outline_state, scan_dir_level_with_cap, source_line_start,
         workspace_panel_width_for_viewport,
     };
     use std::fs;
@@ -865,23 +1043,79 @@ mod tests {
         fs::write(root.join("a.txt"), "ignored").expect("write txt");
         fs::write(root.join("nested").join("b.md"), "b").expect("write nested md");
 
-        let tree = scan_workspace_dir(&root).expect("scan tree");
-        let labels = tree
+        let scan = scan_dir_level_with_cap(&root, 2000);
+        assert_eq!(scan.read_error, None);
+        let labels = scan
             .children
             .iter()
             .map(|node| node.label.as_str())
             .collect::<Vec<_>>();
         assert_eq!(labels, vec!["nested", "a.md"]);
         assert!(matches!(
-            tree.children[0].kind,
+            scan.children[0].kind,
             WorkspaceTreeKind::Directory(_)
         ));
+        assert!(scan.children[0].unscanned);
         assert!(matches!(
-            tree.children[1].kind,
+            scan.children[1].kind,
             WorkspaceTreeKind::MarkdownFile(_)
         ));
+        assert!(!scan.children[1].unscanned);
 
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn workspace_scan_skips_hidden_and_ignored_entries() {
+        let root =
+            std::env::temp_dir().join(format!("velotype-workspace-test-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(root.join(".git")).expect("create dirs");
+        fs::create_dir_all(root.join("node_modules")).expect("create dirs");
+        fs::create_dir_all(root.join(".hidden")).expect("create dirs");
+        fs::write(root.join("visible.md"), "a").expect("write md");
+        fs::write(root.join(".hidden.md"), "b").expect("write hidden md");
+
+        let scan = scan_dir_level_with_cap(&root, 2000);
+        let labels = scan
+            .children
+            .iter()
+            .map(|node| node.label.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(labels, vec!["visible.md"]);
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn workspace_scan_truncates_with_placeholder() {
+        let root =
+            std::env::temp_dir().join(format!("velotype-workspace-test-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&root).expect("create dir");
+        for index in 0..5 {
+            fs::write(root.join(format!("note-{index}.md")), "a").expect("write md");
+        }
+
+        let scan = scan_dir_level_with_cap(&root, 2);
+        assert_eq!(scan.children.len(), 3);
+        assert_eq!(scan.children[2].label, "…");
+        assert!(scan.children[2].children.is_empty());
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn workspace_scan_reports_unreadable_directory() {
+        let file = std::env::temp_dir().join(format!(
+            "velotype-workspace-test-{}.md",
+            uuid::Uuid::new_v4()
+        ));
+        fs::write(&file, "a").expect("write file");
+
+        let scan = scan_dir_level_with_cap(&file, 2000);
+        assert!(scan.read_error.is_some());
+        assert!(scan.children.is_empty());
+
+        let _ = fs::remove_file(file);
     }
 
     #[test]
