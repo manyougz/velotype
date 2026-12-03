@@ -4,7 +4,9 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use futures::{StreamExt, channel::mpsc};
 use gpui::*;
+use notify::{RecursiveMode, Watcher as _};
 
 use super::{BlockKind, Editor};
 use crate::i18n::I18nStrings;
@@ -101,6 +103,8 @@ pub(super) struct WorkspaceState {
     selected: Option<WorkspaceSelection>,
     /// Latest pending scan request ID per directory.
     pending_scans: HashMap<PathBuf, u64>,
+    /// Active filesystem watcher for the workspace root.
+    watcher: Option<notify::RecommendedWatcher>,
 }
 
 impl Editor {
@@ -221,7 +225,49 @@ impl Editor {
             .file_path
             .as_ref()
             .map(|path| WorkspaceSelection::File(path.clone()));
+        self.watch_root(root.clone(), cx);
         self.request_dir_scan(root, cx);
+    }
+
+    /// Watches the workspace root recursively so external changes refresh the
+    /// tree. The watcher stays alive while the editor exists; failures degrade
+    /// to a tree that only refreshes on document changes.
+    fn watch_root(&mut self, root: PathBuf, cx: &mut Context<Self>) {
+        let (sender, receiver) = mpsc::unbounded();
+        let watcher_result =
+            notify::recommended_watcher(move |event: Result<notify::Event, notify::Error>| {
+                let Ok(event) = event else { return };
+                for dir in affected_directories(&event.paths) {
+                    let _ = sender.unbounded_send(dir);
+                }
+            });
+        let mut watcher = match watcher_result {
+            Ok(watcher) => watcher,
+            Err(err) => {
+                eprintln!("workspace watch unavailable: {err}");
+                return;
+            }
+        };
+        if let Err(err) = watcher.watch(&root, RecursiveMode::Recursive) {
+            eprintln!("workspace watch failed: {err}");
+            return;
+        }
+        self.workspace.watcher = Some(watcher);
+
+        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let mut receiver = receiver;
+            while let Some(dir) = receiver.next().await {
+                let _ = this.update(cx, |editor, cx| {
+                    let node_id = file_node_id(&dir);
+                    if find_workspace_node_mut(editor.workspace.file_tree.as_mut(), &node_id)
+                        .is_some()
+                    {
+                        editor.request_dir_scan(dir, cx);
+                    }
+                });
+            }
+        })
+        .detach();
     }
 
     /// Rebuilds the heading outline only when serialized source changed.
@@ -303,20 +349,35 @@ impl Editor {
         }
         self.workspace.pending_scans.remove(&path);
 
-        let node_id = file_node_id(&path);
-        let Some(node) = find_workspace_node_mut(self.workspace.file_tree.as_mut(), &node_id)
-        else {
-            return;
-        };
-        if !node.unscanned {
-            return;
-        }
-        match scan.read_error {
-            Some(error) => node.scan_error = Some(error),
-            None => {
-                node.children = scan.children;
-                node.unscanned = false;
+        let mut resume_paths = Vec::new();
+        {
+            let node_id = file_node_id(&path);
+            let Some(node) = find_workspace_node_mut(self.workspace.file_tree.as_mut(), &node_id)
+            else {
+                return;
+            };
+            match scan.read_error {
+                Some(error) => node.scan_error = Some(error),
+                None => {
+                    node.children = scan.children;
+                    node.unscanned = false;
+                    for child in &node.children {
+                        if child.unscanned
+                            && matches!(child.kind, WorkspaceTreeKind::Directory(_))
+                            && self.workspace.expanded.contains(&child.id)
+                        {
+                            resume_paths.push(match &child.kind {
+                                WorkspaceTreeKind::Directory(path) => path.clone(),
+                                _ => unreachable!("directory child carries a directory path"),
+                            });
+                        }
+                    }
+                }
             }
+        }
+
+        for child_path in resume_paths {
+            self.request_dir_scan(child_path, cx);
         }
         cx.notify();
     }
@@ -872,6 +933,16 @@ fn file_node_id(path: &Path) -> String {
     format!("file:{}", path.to_string_lossy())
 }
 
+/// Returns the parent directory of each changed path, deduplicated.
+fn affected_directories(paths: &[PathBuf]) -> Vec<PathBuf> {
+    paths
+        .iter()
+        .filter_map(|path| path.parent().map(Path::to_path_buf))
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect()
+}
+
 /// Finds a file-tree node by ID, searching the root subtree.
 fn find_workspace_node_mut<'a>(
     root: Option<&'a mut WorkspaceTreeNode>,
@@ -1025,11 +1096,12 @@ fn is_closing_fence(trimmed: &str, marker: char, len: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        WorkspaceSelection, WorkspaceState, WorkspaceTreeKind, build_outline_tree,
-        prune_outline_state, scan_dir_level_with_cap, source_line_start,
+        WorkspaceSelection, WorkspaceState, WorkspaceTreeKind, affected_directories,
+        build_outline_tree, prune_outline_state, scan_dir_level_with_cap, source_line_start,
         workspace_panel_width_for_viewport,
     };
     use std::fs;
+    use std::path::PathBuf;
 
     use crate::components::{BlockKind, Editor};
     use gpui::{AppContext, TestAppContext};
