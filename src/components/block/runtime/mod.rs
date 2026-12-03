@@ -2175,7 +2175,7 @@ impl Block {
         cx.notify();
     }
 
-    /// Starts a 33 ms cursor repaint loop while blink opacity is animating.
+    /// Starts a 500 ms cursor repaint loop for discrete blinking.
     /// During the first 0.5 s after an epoch reset, opacity stays at 1.0 and
     /// the timer skips unnecessary repaints.
     ///
@@ -2186,7 +2186,7 @@ impl Block {
         self.cursor_blink_task = Some(cx.spawn(
             async |this: WeakEntity<Block>, cx: &mut AsyncApp| loop {
                 cx.background_executor()
-                    .timer(Duration::from_millis(33))
+                    .timer(Duration::from_millis(500))
                     .await;
                 if this
                     .update(cx, |this: &mut Block, cx: &mut Context<Block>| {
@@ -2202,14 +2202,13 @@ impl Block {
         ));
     }
 
-    /// Cosine blink opacity: fully opaque for 0.5 s, then a 1 s period.
+    /// Discrete blink opacity with a 1 s period.
     pub fn cursor_opacity(&self) -> f32 {
         let elapsed = self.cursor_blink_epoch.elapsed().as_secs_f32();
         if elapsed < 0.5 {
             return 1.0;
         }
-        let t = elapsed - 0.5;
-        (f32::cos(t * std::f32::consts::TAU) + 1.0) / 2.0
+        if elapsed % 1.0 < 0.5 { 1.0 } else { 0.0 }
     }
 
     /// Returns the active selection endpoint as a display UTF-8 byte offset.
