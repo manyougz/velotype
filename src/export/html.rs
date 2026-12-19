@@ -1121,6 +1121,7 @@ mod tests {
                 body_stack: "'Body Family', sans-serif".into(),
                 code_stack: "'Code \\\"Family', monospace".into(),
                 ui_stack: ".SystemUIFont".into(),
+                source_stack: String::new(),
             },
             &FontCatalog::from_names(Vec::new()),
             "windows",

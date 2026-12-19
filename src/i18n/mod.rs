@@ -196,6 +196,8 @@ pub struct I18nStrings {
     pub preferences_font_code: String,
     /// Label for the application UI font family list.
     pub preferences_font_ui: String,
+    /// Label for the raw source-mode font input.
+    pub preferences_font_source: String,
     /// Help text displayed above the font family inputs.
     pub preferences_font_help: String,
     /// Availability warning displayed verbatim when no requested family is installed.
@@ -629,6 +631,7 @@ struct I18nStringsDe {
     preferences_font_code: Option<String>,
     /// Optional UI font family field label.
     preferences_font_ui: Option<String>,
+    preferences_font_source: Option<String>,
     /// Optional font-list help text.
     preferences_font_help: Option<String>,
     /// Optional font availability warning, displayed without placeholder replacement.
@@ -982,6 +985,7 @@ const I18N_STRING_KEYS: &[&str] = &[
     "preferences_font_body",
     "preferences_font_code",
     "preferences_font_ui",
+    "preferences_font_source",
     "preferences_font_help",
     "preferences_font_unavailable_template",
     "preferences_font_error_empty",
@@ -1347,6 +1351,9 @@ impl I18nStringsDe {
             preferences_font_ui: self
                 .preferences_font_ui
                 .unwrap_or(defaults.preferences_font_ui),
+            preferences_font_source: self
+                .preferences_font_source
+                .unwrap_or(defaults.preferences_font_source),
             preferences_font_help: self
                 .preferences_font_help
                 .unwrap_or(defaults.preferences_font_help),
@@ -1822,6 +1829,7 @@ impl I18nStrings {
             preferences_font_body: "正文字体".into(),
             preferences_font_code: "代码字体".into(),
             preferences_font_ui: "界面字体".into(),
+            preferences_font_source: "源码模式字体（留空则使用正文字体）".into(),
             preferences_font_help: "输入以逗号分隔的已安装字体族；支持引号，保存后生效。".into(),
             preferences_font_unavailable_template: "未找到可用字体，已回退至系统默认字体。".into(),
             preferences_font_error_empty: "请至少输入一种字体。".into(),
@@ -2088,6 +2096,7 @@ impl I18nStrings {
             preferences_font_body: "Body font".into(),
             preferences_font_code: "Code font".into(),
             preferences_font_ui: "Interface font".into(),
+            preferences_font_source: "Source mode font (empty = body font)".into(),
             preferences_font_help: "Comma-separated installed font families. Quotes are supported; changes apply when saved.".into(),
             preferences_font_unavailable_template: "No selected font is available. Falling back to the system default font.".into(),
             preferences_font_error_empty: "Enter at least one font family.".into(),
