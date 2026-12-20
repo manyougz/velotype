@@ -62,6 +62,8 @@ pub(crate) struct FontPreferences {
     pub code_stack: String,
     /// Family list for application controls.
     pub ui_stack: String,
+    /// Family list for raw source mode; empty means "same as body text".
+    pub source_stack: String,
 }
 
 impl Default for FontPreferences {
@@ -71,6 +73,7 @@ impl Default for FontPreferences {
             body_stack: DEFAULT_BODY_STACK.into(),
             code_stack: DEFAULT_CODE_STACK.into(),
             ui_stack: DEFAULT_UI_STACK.into(),
+            source_stack: String::new(),
         }
     }
 }
@@ -360,6 +363,8 @@ pub(crate) struct FontSettings {
     pub code: ResolvedFontStack,
     /// Native and CSS families for application controls.
     pub ui: ResolvedFontStack,
+    /// Native and CSS families for raw source mode; `None` falls back to body text.
+    pub source: Option<ResolvedFontStack>,
 }
 
 impl Global for FontSettings {}
@@ -374,7 +379,7 @@ impl FontSettings {
         Ok(ResolvedFontStack::resolve(input, catalog, target_os, true)?.uses_system_default)
     }
 
-    /// Resolves all three stacks with Tibetan fallbacks, failing on invalid syntax.
+    /// Resolves all stacks with Tibetan fallbacks, failing on invalid syntax; an empty source stack stays unset.
     pub(crate) fn resolve(
         preferences: FontPreferences,
         catalog: &FontCatalog,
@@ -384,6 +389,16 @@ impl FontSettings {
             body: ResolvedFontStack::resolve(&preferences.body_stack, catalog, target_os, true)?,
             code: ResolvedFontStack::resolve(&preferences.code_stack, catalog, target_os, true)?,
             ui: ResolvedFontStack::resolve(&preferences.ui_stack, catalog, target_os, true)?,
+            source: if preferences.source_stack.trim().is_empty() {
+                None
+            } else {
+                Some(ResolvedFontStack::resolve(
+                    &preferences.source_stack,
+                    catalog,
+                    target_os,
+                    true,
+                )?)
+            },
         })
     }
 
@@ -432,6 +447,13 @@ impl FontSettings {
         Self::current_stack_font(cx, |settings| &settings.code)
     }
 
+    /// Returns the raw source-mode font, falling back to the body font when unset.
+    pub(crate) fn source_font(cx: &App) -> Font {
+        Self::current_stack_font(cx, |settings| {
+            settings.source.as_ref().unwrap_or(&settings.body)
+        })
+    }
+
     /// Returns the current UI font, resolving defaults if globals are absent.
     pub(crate) fn ui_font(cx: &App) -> Font {
         Self::current_stack_font(cx, |settings| &settings.ui)
@@ -451,6 +473,25 @@ impl FontSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_source_stack_falls_back_to_body_and_set_stack_resolves() {
+        let catalog = FontCatalog::from_names(vec!["JetBrains Mono".into()]);
+        let unset = FontSettings::resolve(FontPreferences::default(), &catalog, "linux").unwrap();
+        assert!(unset.source.is_none());
+
+        let set = FontSettings::resolve(
+            FontPreferences {
+                source_stack: "JetBrains Mono, monospace".into(),
+                ..FontPreferences::default()
+            },
+            &catalog,
+            "linux",
+        )
+        .unwrap();
+        assert!(set.source.is_some());
+        assert_ne!(set.source.unwrap().font().family, set.body.font().family);
+    }
 
     #[test]
     fn parses_quotes_whitespace_empty_items_and_duplicates() {

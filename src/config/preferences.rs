@@ -331,6 +331,8 @@ struct FontPreferencesFile {
     code_stack: String,
     /// Application UI family list.
     ui_stack: String,
+    /// Raw source-mode family list; empty uses the body stack.
+    source_stack: String,
 }
 
 impl From<&FontPreferences> for FontPreferencesFile {
@@ -340,6 +342,7 @@ impl From<&FontPreferences> for FontPreferencesFile {
             body_stack: value.body_stack.clone(),
             code_stack: value.code_stack.clone(),
             ui_stack: value.ui_stack.clone(),
+            source_stack: value.source_stack.clone(),
         }
     }
 }
@@ -612,6 +615,18 @@ fn app_preferences_from_toml_value(
         body_stack: font_value("body_stack", &default_fonts.body_stack),
         code_stack: font_value("code_stack", &default_fonts.code_stack),
         ui_stack: font_value("ui_stack", &default_fonts.ui_stack),
+        source_stack: {
+            let candidate = value
+                .get("fonts")
+                .and_then(|fonts| fonts.get("source_stack"))
+                .and_then(|value| value.as_str())
+                .unwrap_or("");
+            if candidate.trim().is_empty() || crate::fonts::parse_font_stack(candidate).is_err() {
+                String::new()
+            } else {
+                candidate.to_string()
+            }
+        },
     };
 
     AppPreferences {
@@ -854,8 +869,8 @@ enum PicGoStatus {
     Unavailable,
 }
 
-/// Checks body, code, and UI availability; syntax errors are handled separately.
-fn font_uses_system_default(fonts: &FontPreferences, catalog: &FontCatalog) -> [bool; 3] {
+/// Checks body, code, UI, and source availability; syntax errors are handled separately.
+fn font_uses_system_default(fonts: &FontPreferences, catalog: &FontCatalog) -> [bool; 4] {
     [
         FontSettings::stack_uses_system_default(&fonts.body_stack, catalog, std::env::consts::OS)
             .unwrap_or(false),
@@ -863,7 +878,15 @@ fn font_uses_system_default(fonts: &FontPreferences, catalog: &FontCatalog) -> [
             .unwrap_or(false),
         FontSettings::stack_uses_system_default(&fonts.ui_stack, catalog, std::env::consts::OS)
             .unwrap_or(false),
+        source_stack_uses_system_default(&fonts.source_stack, catalog),
     ]
+}
+
+/// An empty source stack means "same as body", so it never warns.
+fn source_stack_uses_system_default(stack: &str, catalog: &FontCatalog) -> bool {
+    !stack.trim().is_empty()
+        && FontSettings::stack_uses_system_default(stack, catalog, std::env::consts::OS)
+            .unwrap_or(false)
 }
 
 /// Independent preferences window view.
@@ -946,14 +969,16 @@ pub(crate) struct PreferencesWindow {
     saved_fonts: FontPreferences,
     /// Available family snapshot used to validate local availability.
     font_catalog: FontCatalog,
-    /// Flags for stacks with no available requested family, in body, code, UI order.
-    font_uses_system_default: [bool; 3],
+    /// Flags for stacks with no available requested family, in body, code, UI, source order.
+    font_uses_system_default: [bool; 4],
     /// Editable body font family list.
     body_font_input: Entity<SingleLineInput>,
     /// Editable code font family list.
     code_font_input: Entity<SingleLineInput>,
     /// Editable application UI font family list.
     ui_font_input: Entity<SingleLineInput>,
+    /// Editable source-mode font family list (empty = body font).
+    source_font_input: Entity<SingleLineInput>,
     /// Editable PicGo Server URL.
     picgo_server_input: Entity<SingleLineInput>,
 }
@@ -1020,6 +1045,10 @@ impl PreferencesWindow {
             SingleLineInput::new(fonts.ui_stack.clone(), "e.g. .SystemUIFont", cx)
                 .with_overflow(SingleLineOverflow::Ellipsis)
         });
+        let source_font_input = cx.new(|cx| {
+            SingleLineInput::new(fonts.source_stack.clone(), "e.g. Consolas, monospace", cx)
+                .with_overflow(SingleLineOverflow::Ellipsis)
+        });
         let picgo_server_input = cx.new(|cx| {
             SingleLineInput::new(picgo_server_url.clone(), DEFAULT_PICGO_SERVER_URL, cx)
                 .with_overflow(SingleLineOverflow::Ellipsis)
@@ -1047,6 +1076,12 @@ impl PreferencesWindow {
         cx.subscribe(&ui_font_input, |this, input, _: &InputChanged, cx| {
             this.fonts.ui_stack = input.read(cx).value().to_string();
             this.refresh_font_availability(2);
+            cx.notify();
+        })
+        .detach();
+        cx.subscribe(&source_font_input, |this, input, _: &InputChanged, cx| {
+            this.fonts.source_stack = input.read(cx).value().to_string();
+            this.refresh_font_availability(3);
             cx.notify();
         })
         .detach();
@@ -1095,6 +1130,7 @@ impl PreferencesWindow {
             body_font_input,
             code_font_input,
             ui_font_input,
+            source_font_input,
             picgo_server_input,
         }
     }
@@ -1107,6 +1143,10 @@ impl PreferencesWindow {
             (&strings.preferences_font_ui, &self.fonts.ui_stack),
         ]
         .into_iter()
+        .chain(
+            (!self.fonts.source_stack.trim().is_empty())
+                .then_some((&strings.preferences_font_source, &self.fonts.source_stack)),
+        )
         .find_map(|(label, value)| {
             crate::fonts::parse_font_stack(value).err().map(|error| {
                 let message = match error {
@@ -1122,6 +1162,11 @@ impl PreferencesWindow {
 
     /// Rechecks one indexed font stack; invalid syntax does not show an availability warning.
     fn refresh_font_availability(&mut self, index: usize) {
+        if index == 3 {
+            self.font_uses_system_default[3] =
+                source_stack_uses_system_default(&self.fonts.source_stack, &self.font_catalog);
+            return;
+        }
         let input = match index {
             0 => &self.fonts.body_stack,
             1 => &self.fonts.code_stack,
@@ -1775,6 +1820,14 @@ impl PreferencesWindow {
             ))
             .child(warning(
                 font_error.is_none() && self.font_uses_system_default[2],
+            ))
+            .child(self.labeled_row(
+                &strings.preferences_font_source,
+                self.source_font_input.clone(),
+                theme,
+            ))
+            .child(warning(
+                font_error.is_none() && self.font_uses_system_default[3],
             ))
             .when_some(font_error, |this, error| {
                 this.child(
@@ -3090,6 +3143,7 @@ mod tests {
                 body_stack: "Segoe UI, sans-serif".into(),
                 code_stack: "Consolas, monospace".into(),
                 ui_stack: ".SystemUIFont".into(),
+                source_stack: "JetBrains Mono, monospace".into(),
             },
         };
 

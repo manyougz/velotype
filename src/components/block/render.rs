@@ -2248,6 +2248,7 @@ impl Render for Block {
                     d,
                     cx,
                 )
+                .font(FontSettings::source_font(cx))
                 .text_size(px(t.text_size))
                 .text_color(c.text_default)
                 .line_height(rems(t.text_line_height));
