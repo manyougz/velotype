@@ -549,7 +549,9 @@ fn strip_table_indent(line: &str) -> Option<&str> {
     (indent <= 3).then_some(&line[indent..])
 }
 
-/// Splits a nonblank row with optional outer pipes, trimming cells and unescaping pipes/backslashes.
+/// Splits a nonblank row with optional outer pipes, trimming cells and unescaping pipes.
+/// As in GFM, `\|` is the only table-level escape; other backslashes belong to the
+/// cell's inline Markdown and are kept.
 /// Non-pipe text is accepted as one cell; delimiter context is checked by callers.
 fn split_table_cells(line: &str) -> Option<Vec<String>> {
     let rest = strip_table_indent(line)?.trim_end();
@@ -562,23 +564,11 @@ fn split_table_cells(line: &str) -> Option<Vec<String>> {
     let inner = inner.strip_suffix('|').unwrap_or(inner);
     let mut cells = Vec::new();
     let mut current = String::new();
-    let mut escaping = false;
+    let mut chars = inner.chars().peekable();
 
-    for ch in inner.chars() {
-        if escaping {
-            match ch {
-                '|' | '\\' => current.push(ch),
-                _ => {
-                    current.push('\\');
-                    current.push(ch);
-                }
-            }
-            escaping = false;
-            continue;
-        }
-
+    while let Some(ch) = chars.next() {
         match ch {
-            '\\' => escaping = true,
+            '\\' if chars.next_if_eq(&'|').is_some() => current.push('|'),
             '|' => {
                 cells.push(current.trim().to_string());
                 current.clear();
@@ -587,9 +577,6 @@ fn split_table_cells(line: &str) -> Option<Vec<String>> {
         }
     }
 
-    if escaping {
-        current.push('\\');
-    }
     cells.push(current.trim().to_string());
     Some(cells)
 }
@@ -626,10 +613,10 @@ fn serialize_alignment(alignment: TableColumnAlignment) -> &'static str {
     }
 }
 
-/// Serializes inline contents, escaping backslashes/pipes and flattening newlines for a cell.
+/// Serializes inline contents, escaping pipes and flattening newlines for a cell.
+/// Backslashes are already escaped by the inline serializer and must not be doubled.
 pub(crate) fn serialize_table_cell_markdown(tree: &InlineTextTree) -> String {
     tree.serialize_markdown()
-        .replace('\\', "\\\\")
         .replace('|', "\\|")
         .replace('\n', " ")
 }
@@ -942,6 +929,52 @@ mod tests {
                 "| A \\| B | value |".to_string(),
             ]
         );
+    }
+
+    #[test]
+    fn cell_escapes_are_not_doubled() {
+        let lines = [
+            "| name | value |",
+            "| --- | --- |",
+            "| body_stack | a*b |",
+            r"| `C:\dir` | `x \| y` |",
+        ]
+        .map(String::from);
+        let table = parse_root_table_region(&lines).expect("valid table");
+        assert_eq!(
+            serialize_table_markdown_lines(&table)[2..],
+            [
+                r"| body\_stack | a\*b |".to_string(),
+                r"| `C:\dir` | `x \| y` |".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn cell_text_round_trips_through_serialized_tables() {
+        let texts = [
+            "body_stack",
+            "a*b",
+            r"C:\dir",
+            r"a\_b",
+            r"a\|b",
+            r"end\",
+            "a|b",
+            r"\\",
+        ];
+        for text in texts {
+            let table = TableData {
+                header: vec![InlineTextTree::plain(text.to_string()); 2],
+                rows: vec![vec![InlineTextTree::plain(text.to_string()); 2]],
+                alignments: vec![TableColumnAlignment::Default; 2],
+            };
+            let lines = serialize_table_markdown_lines(&table);
+            let parsed = parse_root_table_region(&lines).expect("valid table");
+            for cell in parsed.header.iter().chain(&parsed.rows[0]) {
+                assert_eq!(cell.visible_text(), text, "serialized as {lines:?}");
+            }
+            assert_eq!(serialize_table_markdown_lines(&parsed), lines);
+        }
     }
 
     #[test]
