@@ -7153,6 +7153,7 @@ dependencies = [
  "ratex-layout",
  "ratex-parser",
  "ratex-svg",
+ "ratex-types",
  "raw-window-handle",
  "reqwest",
  "schemars",

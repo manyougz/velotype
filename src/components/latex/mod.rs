@@ -8,11 +8,17 @@ use std::path::PathBuf;
 use anyhow::{Context as _, anyhow};
 use directories::ProjectDirs;
 use gpui::{Hsla, Rgba};
+use ratex_types::math_style::MathStyle;
 
 /// Display-math font multiplier relative to body text.
 const DISPLAY_MATH_SCALE: f32 = 1.25;
 /// Inline-math font multiplier relative to body text.
 const INLINE_MATH_SCALE: f32 = 1.12;
+/// SVG padding around display math, relative to its font size.
+const DISPLAY_MATH_PADDING: f32 = 0.35;
+/// SVG padding around inline math. Kept tight so it neither widens the gap to
+/// the surrounding text nor forces the formula to shrink to fit the line.
+const INLINE_MATH_PADDING: f32 = 0.1;
 
 /// Parsed display-math source preserved from Markdown.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -74,7 +80,7 @@ pub(crate) fn render_display_math_svg(
     text_color: Hsla,
     font_size: f32,
 ) -> anyhow::Result<LatexSvgRender> {
-    render_latex_svg_to_cache(&source.body, text_color, font_size)
+    render_latex_svg_to_cache(&source.body, text_color, font_size, MathStyle::Display)
 }
 
 /// Render an inline LaTeX body into a cached SVG file.
@@ -83,7 +89,7 @@ pub(crate) fn render_inline_math_svg(
     text_color: Hsla,
     font_size: f32,
 ) -> anyhow::Result<LatexSvgRender> {
-    render_latex_svg_to_cache(latex, text_color, font_size)
+    render_latex_svg_to_cache(latex, text_color, font_size, MathStyle::Text)
 }
 
 /// Renders a formula and retains its SVG at a parameter-derived cache path.
@@ -91,9 +97,10 @@ fn render_latex_svg_to_cache(
     latex: &str,
     text_color: Hsla,
     font_size: f32,
+    style: MathStyle,
 ) -> anyhow::Result<LatexSvgRender> {
-    let svg = render_latex_to_svg(latex, text_color, font_size)?;
-    let key = latex_cache_key(latex, text_color, font_size);
+    let svg = render_styled_latex_to_svg(latex, text_color, font_size, style)?;
+    let key = latex_cache_key(latex, text_color, font_size, style);
     let path = latex_cache_dir()?.join(format!("{key}.svg"));
     if !path.exists() {
         fs::write(&path, &svg)
@@ -102,20 +109,39 @@ fn render_latex_svg_to_cache(
     Ok(LatexSvgRender { path, svg })
 }
 
-/// Render a LaTeX expression into self-contained SVG text.
+/// Render a LaTeX expression into self-contained, display-style SVG text.
 pub(crate) fn render_latex_to_svg(
     latex: &str,
     text_color: Hsla,
     font_size: f32,
 ) -> anyhow::Result<String> {
+    render_styled_latex_to_svg(latex, text_color, font_size, MathStyle::Display)
+}
+
+/// Lays out a LaTeX expression in the given TeX style and serializes it to SVG.
+fn render_styled_latex_to_svg(
+    latex: &str,
+    text_color: Hsla,
+    font_size: f32,
+    style: MathStyle,
+) -> anyhow::Result<String> {
     let parsed = ratex_parser::parse(latex).map_err(|err| anyhow!("{err}"))?;
-    let layout = ratex_layout::layout(&parsed, &ratex_layout::LayoutOptions::default());
+    let options = ratex_layout::LayoutOptions {
+        style,
+        ..ratex_layout::LayoutOptions::default()
+    };
+    let layout = ratex_layout::layout(&parsed, &options);
     let display_list = ratex_layout::to_display_list(&layout);
+    let padding = if style == MathStyle::Display {
+        (font_size * DISPLAY_MATH_PADDING).max(4.0)
+    } else {
+        (font_size * INLINE_MATH_PADDING).max(2.0)
+    };
     let mut svg = ratex_svg::render_to_svg(
         &display_list,
         &ratex_svg::SvgOptions {
             font_size: f64::from(font_size.max(1.0)),
-            padding: f64::from((font_size * 0.35).max(4.0)),
+            padding: f64::from(padding),
             embed_glyphs: true,
             ..ratex_svg::SvgOptions::default()
         },
@@ -125,11 +151,17 @@ pub(crate) fn render_latex_to_svg(
 }
 
 /// Stable cache key for formula content and visual parameters.
-pub(crate) fn latex_cache_key(latex: &str, text_color: Hsla, font_size: f32) -> String {
+pub(crate) fn latex_cache_key(
+    latex: &str,
+    text_color: Hsla,
+    font_size: f32,
+    style: MathStyle,
+) -> String {
     let mut hasher = DefaultHasher::new();
     latex.hash(&mut hasher);
     svg_color(text_color).hash(&mut hasher);
     font_size.to_bits().hash(&mut hasher);
+    (style == MathStyle::Display).hash(&mut hasher);
     format!("{:016x}", hasher.finish())
 }
 
@@ -207,8 +239,9 @@ mod tests {
 
     #[test]
     fn cache_key_changes_with_theme_inputs() {
-        let first = latex_cache_key("\\frac{1}{2}", Hsla::from(rgba(0xffffffff)), 18.0);
-        let second = latex_cache_key("\\frac{1}{2}", Hsla::from(rgba(0x000000ff)), 18.0);
+        let style = MathStyle::Display;
+        let first = latex_cache_key("\\frac{1}{2}", Hsla::from(rgba(0xffffffff)), 18.0, style);
+        let second = latex_cache_key("\\frac{1}{2}", Hsla::from(rgba(0x000000ff)), 18.0, style);
         assert_ne!(first, second);
     }
 
@@ -233,5 +266,40 @@ mod tests {
     #[test]
     fn invalid_latex_returns_error() {
         assert!(render_latex_to_svg("\\frac{a}", Hsla::from(rgba(0xffffffff)), 18.0).is_err());
+    }
+
+    /// Reads `width` or `height` from the root element of a rendered SVG.
+    fn svg_dimension(svg: &str, name: &str) -> f32 {
+        let attribute = format!(" {name}=\"");
+        let start = svg.find(&attribute).expect("attribute") + attribute.len();
+        let value = &svg[start..start + svg[start..].find('"').expect("closing quote")];
+        value.trim_end_matches("pt").parse().expect("number")
+    }
+
+    #[test]
+    fn inline_math_uses_text_style() {
+        let color = Hsla::from(rgba(0xffffffff));
+        let latex = "\\sum_{i=1}^n x_i";
+        let inline = render_inline_math_svg(latex, color, 20.0).expect("inline svg");
+        let display = render_latex_to_svg(latex, color, 20.0).expect("display svg");
+        // Display style stacks the limits above and below the operator.
+        assert!(svg_dimension(&inline.svg, "height") < svg_dimension(&display, "height") * 0.6);
+    }
+
+    #[test]
+    fn inline_math_has_tight_horizontal_padding() {
+        let color = Hsla::from(rgba(0xffffffff));
+        let inline = render_inline_math_svg("x", color, 20.0).expect("inline svg");
+        // The glyph is under 0.6em wide, so the whole image stays under 1em.
+        assert!(svg_dimension(&inline.svg, "width") < 20.0);
+    }
+
+    #[test]
+    fn inline_and_display_math_do_not_share_a_cache_file() {
+        let color = Hsla::from(rgba(0xffffffff));
+        let source = parse_display_math_source("$$x^2$$").expect("display math");
+        let display = render_display_math_svg(&source, color, 20.0).expect("display svg");
+        let inline = render_inline_math_svg("x^2", color, 20.0).expect("inline svg");
+        assert_ne!(inline.path, display.path);
     }
 }
