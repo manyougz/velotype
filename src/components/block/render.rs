@@ -1176,12 +1176,17 @@ impl Block {
         }
         let math_size = inline_math_font_size(font_size);
         match render_inline_math_svg(&math.body, color, math_size) {
+            // A column sizes this box to the image after `max_h` scales it down;
+            // a row would keep the unscaled width and leave a gap after it.
             Ok(rendered) => div()
                 .flex()
-                .items_center()
+                .flex_col()
+                .justify_center()
+                .max_w_full()
                 .h(px(math_size * 1.65))
                 .child(
                     img(rendered.path)
+                        .max_w_full()
                         .max_h(px(math_size * 1.65))
                         .object_fit(ObjectFit::Contain),
                 )
