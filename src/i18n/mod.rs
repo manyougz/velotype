@@ -118,6 +118,18 @@ pub struct I18nStrings {
     pub menu_new_window: String,
     /// File menu item for closing the current window.
     pub menu_close_window: String,
+    /// New Tab label.
+    pub menu_new_tab: String,
+    /// Close Tab label.
+    pub menu_close_tab: String,
+    /// Toggle Menu Bar label.
+    pub menu_toggle_menu_bar: String,
+    /// Next Tab label.
+    pub menu_next_tab: String,
+    /// Previous Tab label.
+    pub menu_previous_tab: String,
+    /// Untitled label.
+    pub tab_untitled: String,
     /// File menu item for opening Markdown files.
     pub menu_open_file: String,
     /// File menu item for opening a recent file submenu.
@@ -353,6 +365,14 @@ pub struct I18nStrings {
     pub preferences_shortcut_quit_application: String,
     /// Command label for closing the current window.
     pub preferences_shortcut_close_window: String,
+    /// New Tab label.
+    pub preferences_shortcut_new_tab: String,
+    /// Close Tab label.
+    pub preferences_shortcut_close_tab: String,
+    /// Next Tab label.
+    pub preferences_shortcut_next_tab: String,
+    /// Previous Tab label.
+    pub preferences_shortcut_previous_tab: String,
     /// Command label for dismissing transient editor UI.
     pub preferences_shortcut_dismiss_transient_ui: String,
     /// Command label for switching source/rendered mode.
@@ -554,6 +574,12 @@ struct I18nStringsDe {
     menu_new_window: Option<String>,
     /// Optional close-window menu label.
     menu_close_window: Option<String>,
+    menu_new_tab: Option<String>,
+    menu_close_tab: Option<String>,
+    menu_toggle_menu_bar: Option<String>,
+    menu_next_tab: Option<String>,
+    menu_previous_tab: Option<String>,
+    tab_untitled: Option<String>,
     /// Optional open-file menu label.
     menu_open_file: Option<String>,
     /// Optional recent-file submenu label.
@@ -783,6 +809,10 @@ struct I18nStringsDe {
     preferences_shortcut_quit_application: Option<String>,
     /// Optional close-window command label.
     preferences_shortcut_close_window: Option<String>,
+    preferences_shortcut_new_tab: Option<String>,
+    preferences_shortcut_close_tab: Option<String>,
+    preferences_shortcut_next_tab: Option<String>,
+    preferences_shortcut_previous_tab: Option<String>,
     /// Optional transient-UI dismissal command label.
     preferences_shortcut_dismiss_transient_ui: Option<String>,
     /// Optional view-mode toggle command label.
@@ -943,6 +973,12 @@ const I18N_STRING_KEYS: &[&str] = &[
     "menu_add_theme_config",
     "menu_new_window",
     "menu_close_window",
+    "menu_new_tab",
+    "menu_close_tab",
+    "menu_toggle_menu_bar",
+    "menu_next_tab",
+    "menu_previous_tab",
+    "tab_untitled",
     "menu_open_file",
     "menu_open_recent_file",
     "menu_preferences",
@@ -1062,6 +1098,10 @@ const I18N_STRING_KEYS: &[&str] = &[
     "preferences_shortcut_open_file",
     "preferences_shortcut_quit_application",
     "preferences_shortcut_close_window",
+    "preferences_shortcut_new_tab",
+    "preferences_shortcut_close_tab",
+    "preferences_shortcut_next_tab",
+    "preferences_shortcut_previous_tab",
     "preferences_shortcut_dismiss_transient_ui",
     "preferences_shortcut_toggle_view_mode",
     "preferences_shortcut_toggle_workspace",
@@ -1250,6 +1290,14 @@ impl I18nStringsDe {
                 .unwrap_or(defaults.menu_add_theme_config),
             menu_new_window: self.menu_new_window.unwrap_or(defaults.menu_new_window),
             menu_close_window: self.menu_close_window.unwrap_or(defaults.menu_close_window),
+            menu_new_tab: self.menu_new_tab.unwrap_or(defaults.menu_new_tab),
+            menu_close_tab: self.menu_close_tab.unwrap_or(defaults.menu_close_tab),
+            menu_toggle_menu_bar: self
+                .menu_toggle_menu_bar
+                .unwrap_or(defaults.menu_toggle_menu_bar),
+            menu_next_tab: self.menu_next_tab.unwrap_or(defaults.menu_next_tab),
+            menu_previous_tab: self.menu_previous_tab.unwrap_or(defaults.menu_previous_tab),
+            tab_untitled: self.tab_untitled.unwrap_or(defaults.tab_untitled),
             menu_open_file: self.menu_open_file.unwrap_or(defaults.menu_open_file),
             menu_open_recent_file: self
                 .menu_open_recent_file
@@ -1585,6 +1633,18 @@ impl I18nStringsDe {
             preferences_shortcut_close_window: self
                 .preferences_shortcut_close_window
                 .unwrap_or(defaults.preferences_shortcut_close_window),
+            preferences_shortcut_new_tab: self
+                .preferences_shortcut_new_tab
+                .unwrap_or(defaults.preferences_shortcut_new_tab),
+            preferences_shortcut_close_tab: self
+                .preferences_shortcut_close_tab
+                .unwrap_or(defaults.preferences_shortcut_close_tab),
+            preferences_shortcut_next_tab: self
+                .preferences_shortcut_next_tab
+                .unwrap_or(defaults.preferences_shortcut_next_tab),
+            preferences_shortcut_previous_tab: self
+                .preferences_shortcut_previous_tab
+                .unwrap_or(defaults.preferences_shortcut_previous_tab),
             preferences_shortcut_dismiss_transient_ui: self
                 .preferences_shortcut_dismiss_transient_ui
                 .unwrap_or(defaults.preferences_shortcut_dismiss_transient_ui),
@@ -1787,6 +1847,12 @@ impl I18nStrings {
             menu_add_theme_config: "添加主题配置".into(),
             menu_new_window: "新建窗口".into(),
             menu_close_window: "关闭窗口".into(),
+            menu_new_tab: "新建标签页".into(),
+            menu_close_tab: "关闭标签页".into(),
+            menu_toggle_menu_bar: "切换菜单栏".into(),
+            menu_next_tab: "下一个标签页".into(),
+            menu_previous_tab: "上一个标签页".into(),
+            tab_untitled: "未命名".into(),
             menu_open_file: "打开文件".into(),
             menu_open_recent_file: "打开最近文件".into(),
             menu_preferences: "偏好设置".into(),
@@ -1891,6 +1957,10 @@ impl I18nStrings {
             preferences_shortcut_open_file: "打开文件".into(),
             preferences_shortcut_quit_application: "退出应用".into(),
             preferences_shortcut_close_window: "关闭窗口".into(),
+            preferences_shortcut_new_tab: "新建标签页".into(),
+            preferences_shortcut_close_tab: "关闭标签页".into(),
+            preferences_shortcut_next_tab: "下一个标签页".into(),
+            preferences_shortcut_previous_tab: "上一个标签页".into(),
             preferences_shortcut_dismiss_transient_ui: "关闭临时界面".into(),
             preferences_shortcut_toggle_view_mode: "切换视图模式".into(),
             preferences_shortcut_toggle_workspace: "切换工作区".into(),
@@ -2048,6 +2118,12 @@ impl I18nStrings {
             menu_add_theme_config: "Add Theme Config".into(),
             menu_new_window: "New Window".into(),
             menu_close_window: "Close Window".into(),
+            menu_new_tab: "New Tab".into(),
+            menu_close_tab: "Close Tab".into(),
+            menu_toggle_menu_bar: "Toggle Menu Bar".into(),
+            menu_next_tab: "Next Tab".into(),
+            menu_previous_tab: "Previous Tab".into(),
+            tab_untitled: "Untitled".into(),
             menu_open_file: "Open File".into(),
             menu_open_recent_file: "Open Recent File".into(),
             menu_preferences: "Preferences".into(),
@@ -2172,6 +2248,10 @@ impl I18nStrings {
             preferences_shortcut_open_file: "Open File".into(),
             preferences_shortcut_quit_application: "Quit Application".into(),
             preferences_shortcut_close_window: "Close Window".into(),
+            preferences_shortcut_new_tab: "New Tab".into(),
+            preferences_shortcut_close_tab: "Close Tab".into(),
+            preferences_shortcut_next_tab: "Next Tab".into(),
+            preferences_shortcut_previous_tab: "Previous Tab".into(),
             preferences_shortcut_dismiss_transient_ui: "Dismiss Temporary UI".into(),
             preferences_shortcut_toggle_view_mode: "Toggle View Mode".into(),
             preferences_shortcut_toggle_workspace: "Toggle Workspace".into(),

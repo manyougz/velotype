@@ -310,6 +310,24 @@ impl Editor {
         crate::app_menu::request_quit_application(cx);
     }
 
+    /// Shows or hides the in-window menu bar.
+    pub(crate) fn on_toggle_menu_bar(
+        &mut self,
+        _: &crate::components::ToggleMenuBar,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.toggle_menu_bar(cx);
+    }
+
+    pub(super) fn toggle_menu_bar(&mut self, cx: &mut Context<Self>) {
+        // macOS shows the menu in the system bar, outside this window.
+        if !cfg!(target_os = "macos") {
+            self.close_menu_bar(cx);
+            crate::config::MenuBarVisibility::toggle(cx);
+        }
+    }
+
     /// Requests guarded closure of this window.
     pub(crate) fn on_close_window(
         &mut self,
@@ -379,12 +397,14 @@ impl Editor {
         self.dismiss_contextual_overlays(cx);
         self.sync_table_axis_visuals(cx);
         self.refresh_stable_document_snapshot(cx);
+        self.schedule_session_save(cx);
         cx.notify();
     }
 
     /// Marks the document dirty and schedules window-title and edited-state
     /// refresh for the next render frame.
     pub(super) fn mark_dirty(&mut self, cx: &mut Context<Self>) {
+        self.schedule_session_save(cx);
         if !self.document_dirty {
             self.document_dirty = true;
             self.pending_window_edited = true;

@@ -87,6 +87,7 @@ impl Editor {
         self.pending_close_after_save = false;
         self.close_dialog_restore_focus = None;
         self.sync_workspace_after_document_path_change(cx);
+        self.schedule_session_save(cx);
         cx.notify();
     }
 
@@ -132,6 +133,7 @@ impl Editor {
         let weak_editor_for_write_error = weak_editor.clone();
         let window_handle = window.window_handle();
         let should_close_after_save = self.pending_close_after_save;
+        let tab_id = self.active_tab_id();
 
         cx.spawn(async move |_this: WeakEntity<Self>, cx: &mut AsyncApp| {
             let mut path = match prompt.await {
@@ -194,17 +196,19 @@ impl Editor {
                 return;
             }
 
-            let path_for_state = path.clone();
-            let _ = weak_editor.update(cx, move |this, cx| {
-                this.apply_successful_save(path_for_state, cx);
-            });
             let _ = cx.update_window(
                 window_handle,
-                move |_view: AnyView, window: &mut Window, _cx: &mut App| {
-                    window.set_window_edited(false);
-                    if should_close_after_save {
-                        window.remove_window();
-                    }
+                move |_view: AnyView, window: &mut Window, cx: &mut App| {
+                    let _ = weak_editor.update(cx, |this, cx| {
+                        this.apply_successful_save_to_tab(tab_id, path, cx);
+                        if tab_id != this.active_tab_id() {
+                            return;
+                        }
+                        window.set_window_edited(false);
+                        if should_close_after_save {
+                            this.finish_close_after_save(window, cx);
+                        }
+                    });
                 },
             );
         })
@@ -217,7 +221,7 @@ impl Editor {
             let should_close_after_save = self.pending_close_after_save;
             if self.save_to_existing_path(&path, window, cx) {
                 if should_close_after_save {
-                    window.remove_window();
+                    self.finish_close_after_save(window, cx);
                 }
             } else if should_close_after_save {
                 self.abort_pending_close_after_save(cx);

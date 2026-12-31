@@ -13,6 +13,7 @@ use super::{
 use crate::app_menu::dispatch_menu_action_for_editor;
 use crate::components::CalloutVariant;
 use crate::components::{AddLanguageConfig, AddThemeConfig, Block, NoRecentFiles};
+use crate::config::MenuBarVisibility;
 use crate::fonts::FontSettings;
 use crate::i18n::{I18nManager, I18nStrings};
 use crate::theme::{Theme, ThemeDimensions, ThemeManager};
@@ -421,7 +422,13 @@ impl Editor {
         let editor = cx.entity().downgrade();
         window.on_window_should_close(cx, move |window, cx| {
             editor
-                .update(cx, |this, cx| this.on_window_should_close(window, cx))
+                .update(cx, |this, cx| {
+                    let allowed = this.on_window_should_close(window, cx);
+                    if allowed {
+                        this.close_window_session(window, cx);
+                    }
+                    allowed
+                })
                 .unwrap_or(true)
         });
         self.close_guard_installed = true;
@@ -1249,140 +1256,6 @@ impl Editor {
             )
     }
 
-    /// Builds the dropped-file replacement dialog shown when the current
-    /// document has unsaved changes.
-    fn render_drop_replace_overlay(
-        &self,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let c = &theme.colors;
-        let d = &theme.dimensions;
-        let t = &theme.typography;
-        let strings = cx.global::<I18nManager>().strings();
-
-        div()
-            .id("drop-replace-overlay")
-            .absolute()
-            .top_0()
-            .left_0()
-            .right_0()
-            .bottom_0()
-            .occlude()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(c.dialog_backdrop)
-            .child(
-                div()
-                    .w_full()
-                    .px(px(d.editor_padding))
-                    .flex()
-                    .justify_center()
-                    .child(
-                        div()
-                            .id("drop-replace-dialog")
-                            .w(px(d.dialog_width))
-                            .max_w(relative(1.0))
-                            .flex()
-                            .flex_col()
-                            .gap(px(d.dialog_gap))
-                            .p(px(d.dialog_padding))
-                            .bg(c.dialog_surface)
-                            .border(px(d.dialog_border_width))
-                            .border_color(c.dialog_border)
-                            .rounded(px(d.dialog_radius))
-                            .shadow_lg()
-                            .child(
-                                div()
-                                    .text_size(px(t.dialog_title_size))
-                                    .font_weight(t.dialog_title_weight.to_font_weight())
-                                    .text_color(c.dialog_title)
-                                    .child(strings.drop_replace_title.clone()),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(t.dialog_body_size))
-                                    .font_weight(t.dialog_body_weight.to_font_weight())
-                                    .line_height(rems(t.text_line_height))
-                                    .text_color(c.dialog_body)
-                                    .child(strings.drop_replace_message.clone()),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .justify_end()
-                                    .gap(px(d.dialog_button_gap))
-                                    .child(
-                                        div()
-                                            .id("cancel-drop-replace-dialog")
-                                            .h(px(d.dialog_button_height))
-                                            .px(px(d.dialog_button_padding_x))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .rounded(px((d.dialog_radius - 4.0).max(0.0)))
-                                            .border(px(d.dialog_border_width))
-                                            .border_color(c.dialog_border)
-                                            .bg(c.dialog_secondary_button_bg)
-                                            .hover(|this| this.bg(c.dialog_secondary_button_hover))
-                                            .active(|this| this.opacity(0.92))
-                                            .cursor_pointer()
-                                            .text_size(px(t.dialog_button_size))
-                                            .font_weight(t.dialog_button_weight.to_font_weight())
-                                            .text_color(c.dialog_secondary_button_text)
-                                            .child(strings.drop_replace_cancel.clone())
-                                            .on_click(
-                                                cx.listener(Self::on_cancel_drop_replace_dialog),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("discard-and-replace-drop-dialog")
-                                            .h(px(d.dialog_button_height))
-                                            .px(px(d.dialog_button_padding_x))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .rounded(px((d.dialog_radius - 4.0).max(0.0)))
-                                            .border(px(d.dialog_border_width))
-                                            .border_color(c.dialog_border)
-                                            .bg(c.dialog_danger_button_bg)
-                                            .hover(|this| this.bg(c.dialog_danger_button_hover))
-                                            .active(|this| this.opacity(0.92))
-                                            .cursor_pointer()
-                                            .text_size(px(t.dialog_button_size))
-                                            .font_weight(t.dialog_button_weight.to_font_weight())
-                                            .text_color(c.dialog_danger_button_text)
-                                            .child(strings.drop_replace_discard_and_replace.clone())
-                                            .on_click(
-                                                cx.listener(Self::on_discard_and_replace_drop),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("save-and-replace-drop-dialog")
-                                            .h(px(d.dialog_button_height))
-                                            .px(px(d.dialog_button_padding_x))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .rounded(px((d.dialog_radius - 4.0).max(0.0)))
-                                            .bg(c.dialog_primary_button_bg)
-                                            .hover(|this| this.bg(c.dialog_primary_button_hover))
-                                            .active(|this| this.opacity(0.92))
-                                            .cursor_pointer()
-                                            .text_size(px(t.dialog_button_size))
-                                            .font_weight(t.dialog_button_weight.to_font_weight())
-                                            .text_color(c.dialog_primary_button_text)
-                                            .child(strings.drop_replace_save_and_replace.clone())
-                                            .on_click(cx.listener(Self::on_save_and_replace_drop)),
-                                    ),
-                            ),
-                    ),
-            )
-    }
-
     /// Returns the localized title for an information dialog.
     fn info_dialog_title<'a>(&self, strings: &'a I18nStrings, kind: InfoDialogKind) -> &'a str {
         match kind {
@@ -1590,10 +1463,11 @@ impl Render for Editor {
         let d = &theme.dimensions;
         let visible_blocks = self.document.visible_blocks().to_vec();
         let editor = cx.entity().downgrade();
-        let has_menus = cx
-            .get_menus()
-            .map(|menus| !menus.is_empty())
-            .unwrap_or(false);
+        let has_menus = MenuBarVisibility::get(cx)
+            && cx
+                .get_menus()
+                .map(|menus| !menus.is_empty())
+                .unwrap_or(false);
         let titlebar_height = custom_titlebar_height(window, d);
         let menu_bar_height =
             in_window_menu_bar_height_for_target_os(std::env::consts::OS, has_menus, d);
@@ -2151,6 +2025,11 @@ impl Render for Editor {
             .on_action(cx.listener(Self::on_export_pdf))
             .on_action(cx.listener(Self::on_quit_application))
             .on_action(cx.listener(Self::on_close_window))
+            .on_action(cx.listener(Self::on_new_tab))
+            .on_action(cx.listener(Self::on_close_tab))
+            .on_action(cx.listener(Self::on_next_tab))
+            .on_action(cx.listener(Self::on_previous_tab))
+            .on_action(cx.listener(Self::on_toggle_menu_bar))
             .on_action(cx.listener(Self::on_toggle_view_mode_action))
             .on_action(cx.listener(Self::on_toggle_workspace_action))
             .on_action(cx.listener(Self::on_mermaid_zoom_in_action))
@@ -2167,7 +2046,7 @@ impl Render for Editor {
         // cx.get_menus() and walked menus.iter().map(|m| m.name.to_string())
         // independently — two redundant Vec<OwnedMenu> + two redundant
         // Vec<String>-of-N-allocations per frame.
-        let menus = supports_in_window_menu()
+        let menus = (supports_in_window_menu() && MenuBarVisibility::get(cx))
             .then(|| cx.get_menus())
             .flatten()
             .filter(|m| !m.is_empty());
@@ -2200,15 +2079,17 @@ impl Render for Editor {
         } else {
             base
         };
+        // The title and menu bars are overlays; the tab bar starts below them.
+        let base = base.child(
+            div()
+                .w_full()
+                .flex_shrink_0()
+                .pt(px(titlebar_height + menu_bar_height))
+                .child(self.render_tab_bar(&theme, cx)),
+        );
         let workspace_width =
             workspace_panel_width_for_viewport(f32::from(window.viewport_size().width));
-        let main_content = div()
-            .w_full()
-            .flex_1()
-            .min_h(px(0.0))
-            .pt(px(titlebar_height + menu_bar_height))
-            .flex()
-            .min_w(px(0.0));
+        let main_content = div().w_full().flex_1().min_h(px(0.0)).flex().min_w(px(0.0));
         let main_content = if let Some(workspace_panel) =
             self.render_workspace_panel(&theme, &strings, workspace_width, cx)
         {
@@ -2246,8 +2127,6 @@ impl Render for Editor {
         };
         if let Some(kind) = self.info_dialog {
             base.child(self.render_info_dialog_overlay(&theme, kind, cx))
-        } else if self.show_drop_replace_dialog {
-            base.child(self.render_drop_replace_overlay(&theme, cx))
         } else if self.show_unsaved_changes_dialog {
             base.child(self.render_unsaved_changes_overlay(&theme, cx))
         } else {

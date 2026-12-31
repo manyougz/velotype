@@ -38,6 +38,7 @@ mod selection;
 mod source_mapping;
 mod status_bar;
 mod table_edit;
+mod tabs;
 #[cfg(test)]
 mod tests;
 mod tree;
@@ -46,6 +47,7 @@ mod window_state;
 mod workspace;
 
 use self::status_bar::StatusBarState;
+use self::tabs::{CloseTarget, TabStrip};
 use self::workspace::WorkspaceState;
 
 /// Link navigation request deferred until a `Window` is available.
@@ -134,14 +136,10 @@ pub struct Editor {
     pending_close_after_save: bool,
     /// Focus target to restore when the close dialog is dismissed.
     close_dialog_restore_focus: Option<EntityId>,
-    /// Dropped Markdown file awaiting save/discard confirmation.
-    pending_drop_replace_path: Option<PathBuf>,
-    /// Whether the dropped-file replacement dialog is visible.
-    show_drop_replace_dialog: bool,
-    /// Resumes the queued dropped-file replacement after a successful save.
-    pending_drop_replace_after_save: bool,
-    /// Focus target to restore when dropped-file replacement is canceled.
-    drop_replace_restore_focus: Option<EntityId>,
+    /// What the unsaved-changes dialog closes once resolved.
+    close_target: CloseTarget,
+    /// Documents open in this window.
+    tab_strip: TabStrip,
     /// Optional informational dialog shown from the Help menu.
     info_dialog: Option<InfoDialogKind>,
     /// Cached file tree and document outline for the workspace drawer.
@@ -458,10 +456,8 @@ impl Editor {
             update_save_prompt_active: false,
             pending_close_after_save: false,
             close_dialog_restore_focus: None,
-            pending_drop_replace_path: None,
-            show_drop_replace_dialog: false,
-            pending_drop_replace_after_save: false,
-            drop_replace_restore_focus: None,
+            close_target: CloseTarget::default(),
+            tab_strip: TabStrip::default(),
             info_dialog: None,
             workspace: WorkspaceState::default(),
             status_bar: StatusBarState::default(),

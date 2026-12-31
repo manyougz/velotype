@@ -298,10 +298,10 @@ impl Editor {
         self.request_active_block_scroll_into_view(cx);
     }
 
-    /// Selects a file and routes it through the guarded document replacement flow.
+    /// Selects a file and opens it in a tab.
     fn open_workspace_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         self.workspace.selected = Some(WorkspaceSelection::File(path.clone()));
-        self.request_dropped_markdown_replace(path, window, cx);
+        self.open_path_in_tab(path, window, cx);
     }
 
     /// Renders the active workspace tab when the drawer is open.

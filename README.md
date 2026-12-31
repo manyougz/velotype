@@ -30,12 +30,30 @@ The project is still early, but the core direction is stable: native UI, instant
 - **⚡ Native UI:** Desktop-native rendering based on GPUI, without depending on Electron, Tauri, or any WebView shell.
 - **✍️ Editing modes:** Velotype supports both WYSIWYG-style rendered editing and raw Markdown source editing for common authoring workflows.
 - **🚀 Performance and stability:** Rust drives parsing, state updates, and rendering; the parser follows a standard-oriented strategy and falls back to raw Markdown in unstable cases.
+- **🗂️ Tabs that persist:** Several documents share one window, and open tabs, including unsaved ones, are restored on the next launch.
 - **🎨 Theme customization:** Themes can customize global colors, typography, spacing, menus, dialogs, editor layout tokens, and language packs.
 - **📦 Portable single file:** After compilation, Velotype exists as a single executable file. It requires no installation, stays natively portable, and targets Windows, Linux, and macOS.
 
 Velotype already supports exporting the current Markdown document to HTML and PDF. HTML export maps the active theme into CSS, while PDF export reuses the same themed HTML pipeline so visual output stays consistent.
 
 Velotype targets Windows, Linux, and macOS. The app is naturally suitable for distribution as a standalone binary; release builds can run directly without installation.
+
+## Tabs and sessions
+
+| Action | Windows and Linux | macOS |
+| --- | --- | --- |
+| New tab | `Ctrl+T` | `Cmd+T` |
+| Close tab (or middle-click it) | `Ctrl+W` | `Cmd+W` |
+| Next / previous tab | `Ctrl+PageDown` / `Ctrl+PageUp` | `Cmd+Shift+]` / `Cmd+Shift+[` |
+| Close window | `Ctrl+Q` | `Cmd+Shift+W` |
+| Toggle workspace | `Ctrl+J` | `Cmd+J` |
+| Show or hide the menu bar | `Ctrl+Shift+M` or the `☰` button | System menu bar |
+
+All shortcuts can be changed in Preferences.
+
+Closing the application does not ask you to save: tabs, including unsaved text, are written to `session.json` in the Velotype config directory and restored on the next launch. Closing a single tab with unsaved changes still asks first. The session file stores unsaved text unencrypted.
+
+Only one running instance owns the session. Additional instances started while it is running work without tab restoration and prompt before discarding unsaved changes.
 
 ## Quick Start
 

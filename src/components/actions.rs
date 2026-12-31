@@ -71,6 +71,11 @@ actions!(
         AddThemeConfig,
         QuitApplication,
         CloseWindow,
+        NewTab,
+        CloseTab,
+        NextTab,
+        PreviousTab,
+        ToggleMenuBar,
         CheckForUpdates,
         ShowAbout,
         InstallCliTool,
@@ -233,6 +238,16 @@ pub(crate) enum ShortcutCommand {
     QuitApplication,
     /// Request closing the current window.
     CloseWindow,
+    /// Open an empty tab.
+    NewTab,
+    /// Request closing the current tab.
+    CloseTab,
+    /// Select the tab to the right.
+    NextTab,
+    /// Select the tab to the left.
+    PreviousTab,
+    /// Show or hide the in-window menu bar.
+    ToggleMenuBar,
     /// Dismiss transient editor UI.
     DismissTransientUi,
     /// Toggle the editor's view mode.
@@ -280,8 +295,15 @@ const QUIT_APPLICATION_DEFAULT_KEYS: &[&str] = &[];
 
 // On macOS cmd-w closes the current window; no app-level binding needed on other platforms.
 #[cfg(target_os = "macos")]
+/// macOS uses the system menu bar, which the application cannot hide.
+const TOGGLE_MENU_BAR_DEFAULT_KEYS: &[&str] = &[];
+#[cfg(not(target_os = "macos"))]
+/// In-window menu bar visibility binding.
+const TOGGLE_MENU_BAR_DEFAULT_KEYS: &[&str] = &["ctrl-shift-m"];
+
+#[cfg(target_os = "macos")]
 /// macOS current-window close binding.
-const CLOSE_WINDOW_DEFAULT_KEYS: &[&str] = &["cmd-w"];
+const CLOSE_WINDOW_DEFAULT_KEYS: &[&str] = &["cmd-shift-w"];
 #[cfg(not(target_os = "macos"))]
 /// Non-macOS current-window close binding.
 const CLOSE_WINDOW_DEFAULT_KEYS: &[&str] = &["ctrl-q"];
@@ -649,6 +671,41 @@ const SHORTCUT_DEFINITIONS: &[ShortcutDefinition] = &[
         context: None,
     },
     ShortcutDefinition {
+        command: ShortcutCommand::NewTab,
+        id: "new_tab",
+        category: ShortcutCategory::File,
+        default_keys: &["cmd-t", "ctrl-t"],
+        context: None,
+    },
+    ShortcutDefinition {
+        command: ShortcutCommand::CloseTab,
+        id: "close_tab",
+        category: ShortcutCategory::File,
+        default_keys: &["cmd-w", "ctrl-w"],
+        context: None,
+    },
+    ShortcutDefinition {
+        command: ShortcutCommand::NextTab,
+        id: "next_tab",
+        category: ShortcutCategory::Navigation,
+        default_keys: &["ctrl-pagedown", "cmd-shift-]"],
+        context: None,
+    },
+    ShortcutDefinition {
+        command: ShortcutCommand::PreviousTab,
+        id: "previous_tab",
+        category: ShortcutCategory::Navigation,
+        default_keys: &["ctrl-pageup", "cmd-shift-["],
+        context: None,
+    },
+    ShortcutDefinition {
+        command: ShortcutCommand::ToggleMenuBar,
+        id: "toggle_menu_bar",
+        category: ShortcutCategory::Navigation,
+        default_keys: TOGGLE_MENU_BAR_DEFAULT_KEYS,
+        context: None,
+    },
+    ShortcutDefinition {
         command: ShortcutCommand::DismissTransientUi,
         id: "dismiss_transient_ui",
         category: ShortcutCategory::Other,
@@ -666,7 +723,7 @@ const SHORTCUT_DEFINITIONS: &[ShortcutDefinition] = &[
         command: ShortcutCommand::ToggleWorkspace,
         id: "toggle_workspace",
         category: ShortcutCategory::Navigation,
-        default_keys: &["ctrl-w"],
+        default_keys: &["cmd-j", "ctrl-j"],
         context: None,
     },
     ShortcutDefinition {
@@ -907,6 +964,11 @@ fn key_binding_for(
         ShortcutCommand::OpenFile => KeyBinding::new(key, OpenFile, context),
         ShortcutCommand::QuitApplication => KeyBinding::new(key, QuitApplication, context),
         ShortcutCommand::CloseWindow => KeyBinding::new(key, CloseWindow, context),
+        ShortcutCommand::NewTab => KeyBinding::new(key, NewTab, context),
+        ShortcutCommand::CloseTab => KeyBinding::new(key, CloseTab, context),
+        ShortcutCommand::NextTab => KeyBinding::new(key, NextTab, context),
+        ShortcutCommand::PreviousTab => KeyBinding::new(key, PreviousTab, context),
+        ShortcutCommand::ToggleMenuBar => KeyBinding::new(key, ToggleMenuBar, context),
         ShortcutCommand::DismissTransientUi => KeyBinding::new(key, DismissTransientUi, context),
         ShortcutCommand::ToggleViewMode => KeyBinding::new(key, ToggleViewMode, context),
         ShortcutCommand::ToggleWorkspace => KeyBinding::new(key, ToggleWorkspace, context),
@@ -978,7 +1040,7 @@ mod tests {
     fn toggle_workspace_has_default_shortcuts() {
         assert_eq!(
             resolved_shortcut_keys(&BTreeMap::new(), ShortcutCommand::ToggleWorkspace),
-            vec!["ctrl-w".to_string()]
+            vec!["cmd-j".to_string(), "ctrl-j".to_string()]
         );
     }
 
@@ -1081,7 +1143,7 @@ mod tests {
         {
             assert_eq!(
                 resolved_shortcut_keys(&BTreeMap::new(), ShortcutCommand::CloseWindow),
-                vec!["cmd-w".to_string()]
+                vec!["cmd-shift-w".to_string()]
             );
             assert_eq!(
                 resolved_shortcut_keys(&BTreeMap::new(), ShortcutCommand::QuitApplication),
