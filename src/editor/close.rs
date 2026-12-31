@@ -1,13 +1,15 @@
 //! Unsaved-changes dialog and window-close interception.
 //!
-//! When the document is dirty, `Editor::on_window_should_close` returns
-//! false and shows an overlay offering three choices: save-and-close,
-//! discard-and-close, or keep editing.  Focus is restored to the
-//! previously active block when the dialog is dismissed without closing.
+//! Closing a window keeps its tabs, saved or not, in the session. Closing a
+//! dirty tab, or a dirty window when the session cannot be written, shows an
+//! overlay offering three choices: save-and-close, discard-and-close, or keep
+//! editing. Focus is restored to the previously active block when the dialog is
+//! dismissed without closing.
 
 use gpui::*;
 
 use super::Editor;
+use super::tabs::CloseTarget;
 
 impl Editor {
     /// Offers the normal save flow while keeping this window available for a later update click.
@@ -16,7 +18,9 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.document_dirty {
+        if self.flush_session(cx)
+            || (!self.document_dirty && !self.activate_inactive_dirty_tab(window, cx))
+        {
             return true;
         }
         if self.update_save_prompt_active {
@@ -63,6 +67,7 @@ impl Editor {
 
         if self.on_window_should_close(window, cx) {
             self.close_dialog_restore_focus = None;
+            self.close_window_session(window, cx);
             window.remove_window();
         }
     }
@@ -97,26 +102,58 @@ impl Editor {
         }
     }
 
-    /// Returns whether closing is allowed; dirty documents show an overlay and blur focus.
+    /// Returns whether closing is allowed without losing unsaved documents.
+    ///
+    /// That is the case once the session is written. Otherwise dirty tabs show
+    /// the unsaved-changes overlay, one at a time.
     pub(crate) fn on_window_should_close(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.document_dirty {
+        if self.flush_session(cx)
+            || (!self.document_dirty && !self.activate_inactive_dirty_tab(window, cx))
+        {
             return true;
         }
 
+        self.show_unsaved_changes_for(CloseTarget::Window, window, cx);
+        false
+    }
+
+    /// Shows the unsaved-changes overlay for the active tab or the window.
+    pub(super) fn show_unsaved_changes_for(
+        &mut self,
+        target: CloseTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_target = target;
         self.close_menu_bar(cx);
         self.hide_info_dialog(cx);
         if !self.show_unsaved_changes_dialog {
-            self.close_dialog_restore_focus = self.document.focused_block_entity_id(window, cx);
+            // A tab that was just loaded still has its focus pending.
+            self.close_dialog_restore_focus = self
+                .pending_focus
+                .take()
+                .or_else(|| self.document.focused_block_entity_id(window, cx));
             self.show_unsaved_changes_dialog = true;
             window.blur(cx);
             cx.notify();
         }
+    }
 
-        false
+    /// Closes the pending target after its active document was saved.
+    pub(super) fn finish_close_after_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match std::mem::take(&mut self.close_target) {
+            CloseTarget::Tab => self.remove_active_tab(window, cx),
+            CloseTarget::Window => {
+                if self.on_window_should_close(window, cx) {
+                    self.close_window_session(window, cx);
+                    window.remove_window();
+                }
+            }
+        }
     }
 
     /// Keeps the window open and restores the block focused before the close dialog.
@@ -127,12 +164,13 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         self.pending_close_after_save = false;
+        self.close_target = CloseTarget::Window;
         self.close_menu_bar(cx);
         self.hide_unsaved_changes_dialog(cx);
         self.restore_focus_after_close_dialog(cx);
     }
 
-    /// Removes the window without saving or restoring its previous focus.
+    /// Discards the pending tab or window without saving.
     pub(crate) fn on_discard_and_close(
         &mut self,
         _: &ClickEvent,
@@ -143,10 +181,18 @@ impl Editor {
         self.close_dialog_restore_focus = None;
         self.close_menu_bar(cx);
         self.hide_unsaved_changes_dialog(cx);
-        window.remove_window();
+        match std::mem::take(&mut self.close_target) {
+            CloseTarget::Tab => self.remove_active_tab(window, cx),
+            CloseTarget::Window if self.has_inactive_dirty_tab() => {
+                // Drop this document, then ask about the next one.
+                self.remove_active_tab(window, cx);
+                self.on_window_should_close(window, cx);
+            }
+            CloseTarget::Window => window.remove_window(),
+        }
     }
 
-    /// Queues a save whose successful completion will remove the window.
+    /// Queues a save whose successful completion closes the pending target.
     pub(crate) fn on_save_and_close(
         &mut self,
         _: &ClickEvent,

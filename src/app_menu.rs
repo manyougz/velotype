@@ -10,10 +10,10 @@ use anyhow::Context as _;
 use gpui::*;
 
 use crate::components::{
-    AddLanguageConfig, AddThemeConfig, CheckForUpdates, CloseWindow, ExportHtml, ExportPdf,
-    InstallCliTool, NewWindow, NoRecentFiles, OpenFile, OpenPreferences, OpenRecentFile,
-    QuitApplication, SaveDocument, SaveDocumentAs, SelectLanguage, SelectTheme, ShowAbout,
-    ToggleWorkspace, UninstallCliTool,
+    AddLanguageConfig, AddThemeConfig, CheckForUpdates, CloseTab, CloseWindow, ExportHtml,
+    ExportPdf, InstallCliTool, NewTab, NewWindow, NextTab, NoRecentFiles, OpenFile,
+    OpenPreferences, OpenRecentFile, PreviousTab, QuitApplication, SaveDocument, SaveDocumentAs,
+    SelectLanguage, SelectTheme, ShowAbout, ToggleMenuBar, ToggleWorkspace, UninstallCliTool,
 };
 use crate::config::{
     apply_configured_language, apply_configured_theme, import_language_config_and_select,
@@ -23,6 +23,7 @@ use crate::config::{
 use crate::editor::{Editor, InfoDialogKind};
 use crate::export::ExportFormat;
 use crate::i18n::I18nManager;
+use crate::session::SessionStore;
 use crate::theme::ThemeManager;
 use crate::window_chrome::velotype_window_options;
 
@@ -79,19 +80,61 @@ pub(crate) fn open_editor_window(
             window.activate_window();
             editor.force_install_close_guard(cx, window);
             crate::theme::install_window_appearance_observer(window, cx);
+            editor.schedule_session_save(cx);
         })
         .expect("newly opened editor window should be updateable");
 
     handle
 }
 
-/// Reads a UTF-8 document, opens it, and records it in the recent-file menu.
-pub(crate) fn open_file_in_new_window(cx: &mut App, path: &Path) -> anyhow::Result<()> {
+/// Reads a UTF-8 document and shows it in a tab, recording it as recent.
+///
+/// The tab is opened on the next effect cycle because the target window may be
+/// the one currently dispatching this request.
+pub(crate) fn open_file(cx: &mut App, path: &Path) -> anyhow::Result<()> {
     let markdown = std::fs::read_to_string(path)
         .with_context(|| format!("failed to read '{}'", path.display()))?;
-    open_editor_window(cx, markdown, Some(path.to_path_buf()));
-    record_recent_file_and_refresh(path, cx);
+    let path = path.to_path_buf();
+    cx.defer(move |cx| {
+        show_document(cx, markdown, path.clone());
+        record_recent_file_and_refresh(&path, cx);
+    });
     Ok(())
+}
+
+/// Shows a document in the frontmost editor window, creating one if needed.
+pub(crate) fn show_document(cx: &mut App, markdown: String, path: PathBuf) {
+    let target = current_window_candidates(cx)
+        .into_iter()
+        .find_map(|window| window.downcast::<Editor>());
+    if let Some(target) = target {
+        let shown = target.update(cx, |editor, window, cx| {
+            window.activate_window();
+            editor.open_markdown_in_tab(markdown.clone(), path.clone(), window, cx)
+        });
+        if matches!(shown, Ok(true)) {
+            return;
+        }
+    }
+    open_editor_window(cx, markdown, Some(path));
+}
+
+/// Reopens the windows of the previous launch. Returns whether there were any.
+pub(crate) fn restore_session_windows(cx: &mut App) -> bool {
+    let Some(store) = cx.try_global::<SessionStore>() else {
+        return false;
+    };
+    let windows = store.windows();
+    let restored = !windows.is_empty();
+    for (key, session) in windows {
+        let handle = open_editor_window(cx, String::new(), None);
+        if let Err(err) = handle.update(cx, |editor, window, cx| {
+            editor.restore_window_session(key, session, window, cx);
+        }) {
+            eprintln!("failed to restore a window: {err}");
+        }
+    }
+    restored
 }
 
 /// Records a recent path and refreshes menus/windows, logging persistence errors.
@@ -408,7 +451,7 @@ fn open_recent_file_with_error_window(
         return;
     }
 
-    if let Err(err) = open_file_in_new_window(cx, &path) {
+    if let Err(err) = open_file(cx, &path) {
         let title = cx
             .global::<I18nManager>()
             .strings()
@@ -426,6 +469,11 @@ fn is_editor_scoped_menu_action(action: &dyn Action) -> bool {
         || action.as_any().is::<ExportPdf>()
         || action.as_any().is::<QuitApplication>()
         || action.as_any().is::<CloseWindow>()
+        || action.as_any().is::<NewTab>()
+        || action.as_any().is::<CloseTab>()
+        || action.as_any().is::<NextTab>()
+        || action.as_any().is::<PreviousTab>()
+        || action.as_any().is::<ToggleMenuBar>()
         || action.as_any().is::<CheckForUpdates>()
         || action.as_any().is::<ShowAbout>()
         || action.as_any().is::<InstallCliTool>()
@@ -622,6 +670,27 @@ pub(crate) fn dispatch_menu_action(action: &dyn Action, cx: &mut App) {
         request_quit_application(cx);
     } else if action.as_any().is::<CloseWindow>() {
         request_close_current_editor_window(cx);
+    } else if action.as_any().is::<ToggleMenuBar>() {
+        let _ = with_active_editor(cx, |editor, window, cx| {
+            editor.on_toggle_menu_bar(&ToggleMenuBar, window, cx);
+        });
+    } else if action.as_any().is::<NewTab>() {
+        let opened = with_active_editor(cx, |editor, window, cx| editor.open_new_tab(window, cx));
+        if opened.is_none() {
+            open_editor_window(cx, String::new(), None);
+        }
+    } else if action.as_any().is::<CloseTab>() {
+        let _ = with_active_editor(cx, |editor, window, cx| {
+            editor.on_close_tab(&CloseTab, window, cx);
+        });
+    } else if action.as_any().is::<NextTab>() {
+        let _ = with_active_editor(cx, |editor, window, cx| {
+            editor.on_next_tab(&NextTab, window, cx);
+        });
+    } else if action.as_any().is::<PreviousTab>() {
+        let _ = with_active_editor(cx, |editor, window, cx| {
+            editor.on_previous_tab(&PreviousTab, window, cx);
+        });
     }
 }
 
@@ -692,6 +761,20 @@ pub(crate) fn dispatch_menu_action_for_editor(
     } else if action.as_any().is::<ToggleWorkspace>() {
         let _ = target.update(cx, |editor, cx| {
             editor.toggle_workspace_drawer(window, cx);
+        });
+    } else if action.as_any().is::<ToggleMenuBar>() {
+        let _ = target.update(cx, |editor, cx| {
+            editor.on_toggle_menu_bar(&ToggleMenuBar, window, cx)
+        });
+    } else if action.as_any().is::<NewTab>() {
+        let _ = target.update(cx, |editor, cx| editor.open_new_tab(window, cx));
+    } else if action.as_any().is::<CloseTab>() {
+        let _ = target.update(cx, |editor, cx| editor.on_close_tab(&CloseTab, window, cx));
+    } else if action.as_any().is::<NextTab>() {
+        let _ = target.update(cx, |editor, cx| editor.on_next_tab(&NextTab, window, cx));
+    } else if action.as_any().is::<PreviousTab>() {
+        let _ = target.update(cx, |editor, cx| {
+            editor.on_previous_tab(&PreviousTab, window, cx)
         });
     }
 }
@@ -795,8 +878,8 @@ fn build_menus(
                 name: strings.menu_file.into(),
                 disabled: false,
                 items: vec![
+                    MenuItem::action(strings.menu_new_tab.clone(), NewTab),
                     MenuItem::action(strings.menu_new_window.clone(), NewWindow),
-                    MenuItem::action(strings.menu_close_window.clone(), CloseWindow),
                     MenuItem::action(strings.menu_open_file.clone(), OpenFile),
                     MenuItem::submenu(Menu {
                         name: strings.menu_open_recent_file.clone().into(),
@@ -806,6 +889,11 @@ fn build_menus(
                     MenuItem::separator(),
                     MenuItem::action(strings.menu_save.clone(), SaveDocument),
                     MenuItem::action(strings.menu_save_as.clone(), SaveDocumentAs),
+                    MenuItem::separator(),
+                    MenuItem::action(strings.menu_next_tab.clone(), NextTab),
+                    MenuItem::action(strings.menu_previous_tab.clone(), PreviousTab),
+                    MenuItem::action(strings.menu_close_tab.clone(), CloseTab),
+                    MenuItem::action(strings.menu_close_window.clone(), CloseWindow),
                 ],
             },
         ]
@@ -817,8 +905,8 @@ fn build_menus(
             name: strings.menu_file.into(),
             disabled: false,
             items: vec![
+                MenuItem::action(strings.menu_new_tab.clone(), NewTab),
                 MenuItem::action(strings.menu_new_window.clone(), NewWindow),
-                MenuItem::action(strings.menu_close_window.clone(), CloseWindow),
                 MenuItem::action(strings.menu_open_file.clone(), OpenFile),
                 MenuItem::submenu(Menu {
                     name: strings.menu_open_recent_file.clone().into(),
@@ -829,6 +917,11 @@ fn build_menus(
                 MenuItem::separator(),
                 MenuItem::action(strings.menu_save.clone(), SaveDocument),
                 MenuItem::action(strings.menu_save_as.clone(), SaveDocumentAs),
+                MenuItem::separator(),
+                MenuItem::action(strings.menu_next_tab.clone(), NextTab),
+                MenuItem::action(strings.menu_previous_tab.clone(), PreviousTab),
+                MenuItem::action(strings.menu_close_tab.clone(), CloseTab),
+                MenuItem::action(strings.menu_close_window.clone(), CloseWindow),
                 MenuItem::separator(),
                 MenuItem::action(strings.menu_quit.clone(), QuitApplication),
             ],
@@ -891,10 +984,19 @@ fn build_menus(
         Menu {
             name: strings.menu_workspace.into(),
             disabled: false,
-            items: vec![MenuItem::action(
-                strings.menu_toggle_workspace.clone(),
-                ToggleWorkspace,
-            )],
+            items: {
+                let mut items = vec![MenuItem::action(
+                    strings.menu_toggle_workspace.clone(),
+                    ToggleWorkspace,
+                )];
+                if !cfg!(target_os = "macos") {
+                    items.push(MenuItem::action(
+                        strings.menu_toggle_menu_bar.clone(),
+                        ToggleMenuBar,
+                    ));
+                }
+                items
+            },
         },
         Menu {
             name: strings.menu_help.into(),
@@ -940,7 +1042,7 @@ fn prompt_and_open_files_with_error_window(cx: &mut App, error_window: Option<An
         Ok(Ok(Some(paths))) => {
             let _ = cx.update(move |cx| {
                 for path in paths {
-                    if let Err(err) = open_file_in_new_window(cx, &path) {
+                    if let Err(err) = open_file(cx, &path) {
                         let title = cx
                             .global::<I18nManager>()
                             .strings()
@@ -1158,6 +1260,21 @@ pub(crate) fn init(cx: &mut App) {
     cx.on_action(|_: &CloseWindow, cx| {
         dispatch_menu_action(&CloseWindow, cx);
     });
+    cx.on_action(|_: &ToggleMenuBar, cx| {
+        dispatch_menu_action(&ToggleMenuBar, cx);
+    });
+    cx.on_action(|_: &NewTab, cx| {
+        dispatch_menu_action(&NewTab, cx);
+    });
+    cx.on_action(|_: &CloseTab, cx| {
+        dispatch_menu_action(&CloseTab, cx);
+    });
+    cx.on_action(|_: &NextTab, cx| {
+        dispatch_menu_action(&NextTab, cx);
+    });
+    cx.on_action(|_: &PreviousTab, cx| {
+        dispatch_menu_action(&PreviousTab, cx);
+    });
 
     install_menus(cx);
     cx.activate(true);
@@ -1261,12 +1378,12 @@ mod tests {
             vec!["File", "Export", "Language", "Theme", "Workspace", "Help"]
         );
 
-        // New Window belongs with file operations on macOS and remains the
-        // first File menu item on other platforms.
+        // New Window belongs with file operations on macOS and follows New Tab
+        // in the File menu on other platforms.
         #[cfg(target_os = "macos")]
-        assert_eq!(action_name(&menus[1].items[0]), "New Window");
+        assert_eq!(action_name(&menus[1].items[1]), "New Window");
         #[cfg(not(target_os = "macos"))]
-        assert_eq!(action_name(&menus[0].items[0]), "New Window");
+        assert_eq!(action_name(&menus[0].items[1]), "New Window");
 
         // Open Recent File submenu location differs by platform.
         #[cfg(target_os = "macos")]
@@ -1280,11 +1397,11 @@ mod tests {
             "Open Recent File"
         );
 
-        // Close Window is colocated with New Window in the File menu.
+        // Close Window ends the tab group at the bottom of the File menu.
         #[cfg(target_os = "macos")]
-        assert_eq!(action_name(&menus[1].items[1]), "Close Window");
+        assert_eq!(action_name(&menus[1].items[11]), "Close Window");
         #[cfg(not(target_os = "macos"))]
-        assert_eq!(action_name(&menus[0].items[1]), "Close Window");
+        assert_eq!(action_name(&menus[0].items[12]), "Close Window");
 
         // Preferences location differs by platform.
         #[cfg(target_os = "macos")]
@@ -1339,9 +1456,9 @@ mod tests {
         );
 
         #[cfg(target_os = "macos")]
-        assert_eq!(action_name(&menus[1].items[0]), "新建窗口");
+        assert_eq!(action_name(&menus[1].items[1]), "新建窗口");
         #[cfg(not(target_os = "macos"))]
-        assert_eq!(action_name(&menus[0].items[0]), "新建窗口");
+        assert_eq!(action_name(&menus[0].items[1]), "新建窗口");
         assert_eq!(action_name(&menus[EXPORT_IDX].items[0]), "HTML");
         assert_eq!(action_name(&menus[EXPORT_IDX].items[1]), "PDF");
         assert_eq!(

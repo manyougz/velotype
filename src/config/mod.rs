@@ -9,10 +9,10 @@ use serde_json::{Map, Value};
 pub(crate) mod preferences;
 
 pub(crate) use preferences::{
-    EditorSettings, ImagePasteBehavior, StartupOpenPreference, apply_configured_language,
-    apply_configured_theme, first_existing_recent_markdown_file, import_language_config_and_select,
-    import_theme_config_and_select, load_or_create_app_preferences, open_preferences_window,
-    read_app_preferences,
+    EditorSettings, ImagePasteBehavior, MenuBarVisibility, StartupOpenPreference,
+    apply_configured_language, apply_configured_theme, first_existing_recent_markdown_file,
+    import_language_config_and_select, import_theme_config_and_select,
+    load_or_create_app_preferences, open_preferences_window, read_app_preferences,
 };
 
 /// Maximum number of paths retained in recent-file history.
@@ -58,6 +58,11 @@ impl VelotypeConfigDirs {
     /// Returns the newline-delimited recent-file history path.
     pub(crate) fn history_file(&self) -> PathBuf {
         self.root.join(".history")
+    }
+
+    /// Returns the path of the persisted editor tabs.
+    pub(crate) fn session_file(&self) -> PathBuf {
+        self.root.join("session.json")
     }
 
     /// Returns the app's TOML preferences path.

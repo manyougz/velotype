@@ -18,6 +18,7 @@ use crate::components::{
 };
 use crate::export::ExportFormat;
 use crate::i18n::{I18nManager, I18nStrings};
+use crate::session::SessionStore;
 use crate::theme::{Theme, ThemeManager};
 fn init_editor_test_app(cx: &mut TestAppContext) {
     cx.update(|cx| {
@@ -638,57 +639,6 @@ async fn export_html_uses_source_mode_raw_text(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn dropped_markdown_replaces_clean_editor_in_current_window(cx: &mut TestAppContext) {
-    init_editor_test_app(cx);
-
-    let dropped_path = temp_markdown_path("drop-clean-replace");
-    fs::write(
-        &dropped_path,
-        "# Dropped\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n",
-    )
-    .expect("write dropped markdown");
-    let cleanup_path = dropped_path.clone();
-    cx.on_quit(move || {
-        let _ = fs::remove_file(&cleanup_path);
-    });
-
-    let (editor, cx) =
-        cx.add_window_view(|_window, cx| Editor::from_markdown(cx, "old".to_string(), None));
-
-    editor.update(cx, |editor, cx| {
-        editor.toggle_view_mode(cx);
-        assert!(editor.view_mode == ViewMode::Source);
-    });
-
-    cx.update(|window, cx| {
-        editor.update(cx, |editor, cx| {
-            editor.request_dropped_markdown_replace(dropped_path.clone(), window, cx);
-        });
-    });
-    redraw(cx);
-
-    editor.read_with(cx, |editor, cx| {
-        assert_eq!(editor.file_path.as_ref(), Some(&dropped_path));
-        assert!(editor.view_mode == ViewMode::Rendered);
-        assert!(!editor.document_dirty);
-        assert!(!editor.show_drop_replace_dialog);
-        assert_eq!(editor.document.root_count(), 2);
-        assert_eq!(
-            editor
-                .document
-                .root_blocks()
-                .last()
-                .expect("table block")
-                .read(cx)
-                .kind(),
-            BlockKind::Table
-        );
-        assert!(editor.document.markdown_text(cx).contains("# Dropped"));
-    });
-    assert_eq!(cx.cx.windows().len(), 1);
-}
-
-#[gpui::test]
 async fn dropped_paths_pick_first_valid_markdown_file(cx: &mut TestAppContext) {
     init_editor_test_app(cx);
 
@@ -709,127 +659,241 @@ async fn dropped_paths_pick_first_valid_markdown_file(cx: &mut TestAppContext) {
     );
 }
 
-#[gpui::test]
-async fn dirty_drop_waits_for_replace_decision_and_cancel_preserves_document(
-    cx: &mut TestAppContext,
-) {
-    init_editor_test_app(cx);
-
-    let dropped_path = temp_markdown_path("drop-dirty-cancel");
-    fs::write(&dropped_path, "dropped").expect("write dropped markdown");
-    let cleanup_path = dropped_path.clone();
+/// Temp files use the `velotype-drop-` prefix, which keeps them out of the
+/// user's recent-file history.
+fn write_tab_fixture(cx: &mut TestAppContext, name: &str, text: &str) -> PathBuf {
+    let path = temp_markdown_path(&format!("drop-{name}"));
+    fs::write(&path, text).expect("write tab fixture");
+    let cleanup = path.clone();
     cx.on_quit(move || {
-        let _ = fs::remove_file(&cleanup_path);
+        let _ = fs::remove_file(&cleanup);
     });
-
-    let (editor, cx) =
-        cx.add_window_view(|_window, cx| Editor::from_markdown(cx, "current".to_string(), None));
-    editor.update(cx, |editor, cx| editor.mark_dirty(cx));
-
-    cx.update(|window, cx| {
-        editor.update(cx, |editor, cx| {
-            editor.request_dropped_markdown_replace(dropped_path, window, cx);
-        });
-    });
-    redraw(cx);
-
-    editor.read_with(cx, |editor, cx| {
-        assert!(editor.document_dirty);
-        assert!(editor.show_drop_replace_dialog);
-        assert_eq!(editor.document.markdown_text(cx), "current");
-        assert!(editor.pending_drop_replace_path.is_some());
-    });
-
-    editor.update(cx, |editor, cx| editor.cancel_drop_replace_dialog(cx));
-
-    editor.read_with(cx, |editor, cx| {
-        assert!(editor.document_dirty);
-        assert!(!editor.show_drop_replace_dialog);
-        assert!(editor.pending_drop_replace_path.is_none());
-        assert_eq!(editor.document.markdown_text(cx), "current");
-    });
+    path
 }
 
 #[gpui::test]
-async fn dirty_drop_can_replace_without_saving(cx: &mut TestAppContext) {
+async fn opening_a_file_keeps_the_current_document_in_its_tab(cx: &mut TestAppContext) {
     init_editor_test_app(cx);
-
-    let dropped_path = temp_markdown_path("drop-dirty-discard");
-    fs::write(&dropped_path, "dropped").expect("write dropped markdown");
-    let cleanup_path = dropped_path.clone();
-    cx.on_quit(move || {
-        let _ = fs::remove_file(&cleanup_path);
-    });
-
+    let path = write_tab_fixture(cx, "tab-open", "# Opened");
     let (editor, cx) =
-        cx.add_window_view(|_window, cx| Editor::from_markdown(cx, "current".to_string(), None));
+        cx.add_window_view(|_window, cx| Editor::from_markdown(cx, "draft".to_string(), None));
     editor.update(cx, |editor, cx| editor.mark_dirty(cx));
 
     cx.update(|window, cx| {
         editor.update(cx, |editor, cx| {
-            editor.request_dropped_markdown_replace(dropped_path.clone(), window, cx);
-            editor.discard_pending_drop_replace(window, cx);
+            editor.open_path_in_tab(path.clone(), window, cx);
         });
     });
     redraw(cx);
 
     editor.read_with(cx, |editor, cx| {
-        assert_eq!(editor.file_path.as_ref(), Some(&dropped_path));
-        assert_eq!(editor.document.markdown_text(cx), "dropped");
+        assert_eq!(editor.tab_strip.tabs.len(), 2);
+        assert_eq!(editor.file_path.as_ref(), Some(&path));
+        assert_eq!(editor.document.markdown_text(cx), "# Opened");
         assert!(!editor.document_dirty);
-        assert!(!editor.show_drop_replace_dialog);
+    });
+
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| editor.activate_tab(0, window, cx));
+    });
+    editor.read_with(cx, |editor, cx| {
+        assert_eq!(editor.file_path, None);
+        assert_eq!(editor.document.markdown_text(cx), "draft");
+        assert!(editor.document_dirty);
+    });
+
+    // Opening the same file again selects its tab.
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.open_path_in_tab(path.clone(), window, cx);
+        });
+    });
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.tab_strip.tabs.len(), 2);
+        assert_eq!(editor.tab_strip.active, 1);
     });
 }
 
 #[gpui::test]
-async fn dirty_drop_saves_existing_document_before_replace(cx: &mut TestAppContext) {
+async fn opening_a_file_reuses_a_blank_tab(cx: &mut TestAppContext) {
     init_editor_test_app(cx);
+    let path = write_tab_fixture(cx, "tab-blank", "text");
+    let (editor, cx) =
+        cx.add_window_view(|_window, cx| Editor::from_markdown(cx, String::new(), None));
 
-    let current_path = temp_markdown_path("drop-save-current");
-    let dropped_path = temp_markdown_path("drop-save-replace");
-    fs::write(&current_path, "original").expect("write current markdown");
-    fs::write(&dropped_path, "dropped").expect("write dropped markdown");
-    let cleanup_current = current_path.clone();
-    let cleanup_dropped = dropped_path.clone();
-    cx.on_quit(move || {
-        let _ = fs::remove_file(&cleanup_current);
-        let _ = fs::remove_file(&cleanup_dropped);
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.open_path_in_tab(path.clone(), window, cx);
+        });
     });
 
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.tab_strip.tabs.len(), 1);
+        assert_eq!(editor.file_path.as_ref(), Some(&path));
+    });
+}
+
+#[gpui::test]
+async fn switching_tabs_preserves_literal_source_text(cx: &mut TestAppContext) {
+    init_editor_test_app(cx);
+    let (editor, cx) =
+        cx.add_window_view(|_window, cx| Editor::from_markdown(cx, "* item".to_string(), None));
+    editor.update(cx, |editor, cx| editor.toggle_view_mode(cx));
+    let source = editor.read_with(cx, |editor, cx| editor.serialized_document_text(cx));
+
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.open_new_tab(window, cx);
+            editor.activate_tab(0, window, cx);
+        });
+    });
+
+    editor.read_with(cx, |editor, cx| {
+        assert!(editor.view_mode == ViewMode::Source);
+        assert_eq!(editor.serialized_document_text(cx), source);
+    });
+}
+
+#[gpui::test]
+async fn closing_a_dirty_tab_asks_and_can_be_cancelled_or_discarded(cx: &mut TestAppContext) {
+    init_editor_test_app(cx);
+    let (editor, cx) =
+        cx.add_window_view(|_window, cx| Editor::from_markdown(cx, "kept".to_string(), None));
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.open_new_tab(window, cx);
+            editor.mark_dirty(cx);
+            editor.request_close_tab(1, window, cx);
+        });
+    });
+    redraw(cx);
+
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            assert!(editor.show_unsaved_changes_dialog);
+            editor.on_cancel_close_dialog(&ClickEvent::default(), window, cx);
+            assert_eq!(editor.tab_strip.tabs.len(), 2);
+
+            editor.request_close_tab(1, window, cx);
+            editor.on_discard_and_close(&ClickEvent::default(), window, cx);
+        });
+    });
+
+    editor.read_with(cx, |editor, cx| {
+        assert_eq!(editor.tab_strip.tabs.len(), 1);
+        assert_eq!(editor.document.markdown_text(cx), "kept");
+        assert!(!editor.show_unsaved_changes_dialog);
+    });
+    assert_eq!(cx.cx.windows().len(), 1);
+}
+
+#[gpui::test]
+async fn saving_from_the_close_dialog_closes_only_the_tab(cx: &mut TestAppContext) {
+    init_editor_test_app(cx);
+    let path = write_tab_fixture(cx, "tab-save-close", "original");
     let (editor, cx) = cx.add_window_view({
-        let current_path = current_path.clone();
-        move |_window, cx| Editor::from_markdown(cx, "original".to_string(), Some(current_path))
+        let path = path.clone();
+        move |_window, cx| Editor::from_markdown(cx, "edited".to_string(), Some(path))
     });
-
-    editor.update(cx, |editor, cx| {
-        let first = editor.document.first_root().expect("current root").clone();
-        first.update(cx, |block, _cx| {
-            block
-                .record
-                .set_title(InlineTextTree::plain("edited".to_string()));
-            block.sync_render_cache();
-        });
-        editor.mark_dirty(cx);
-    });
+    editor.update(cx, |editor, cx| editor.mark_dirty(cx));
 
     cx.update(|window, cx| {
         editor.update(cx, |editor, cx| {
-            editor.request_dropped_markdown_replace(dropped_path.clone(), window, cx);
-            editor.save_and_replace_pending_drop(window, cx);
+            editor.request_close_tab(0, window, cx);
+            editor.on_save_and_close(&ClickEvent::default(), window, cx);
         });
     });
     redraw(cx);
 
-    assert_eq!(
-        fs::read_to_string(&current_path).expect("read saved current"),
-        "edited"
-    );
-    editor.read_with(cx, |editor, cx| {
-        assert_eq!(editor.file_path.as_ref(), Some(&dropped_path));
-        assert_eq!(editor.document.markdown_text(cx), "dropped");
+    assert_eq!(fs::read_to_string(&path).expect("read saved"), "edited");
+    editor.read_with(cx, |editor, _| {
+        assert_eq!(editor.tab_strip.tabs.len(), 1);
+        assert_eq!(editor.file_path, None);
         assert!(!editor.document_dirty);
-        assert!(!editor.pending_drop_replace_after_save);
     });
+    assert_eq!(cx.cx.windows().len(), 1);
+}
+
+#[gpui::test]
+async fn window_close_without_a_session_asks_about_inactive_tabs(cx: &mut TestAppContext) {
+    init_editor_test_app(cx);
+    let (editor, cx) =
+        cx.add_window_view(|_window, cx| Editor::from_markdown(cx, "draft".to_string(), None));
+
+    cx.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.mark_dirty(cx);
+            editor.open_new_tab(window, cx);
+            assert!(!editor.on_window_should_close(window, cx));
+            assert_eq!(editor.tab_strip.active, 0);
+            assert!(editor.show_unsaved_changes_dialog);
+        });
+    });
+}
+
+#[gpui::test]
+async fn unsaved_tabs_are_restored_after_closing_the_window(cx: &mut TestAppContext) {
+    init_editor_test_app(cx);
+    let saved_path = write_tab_fixture(cx, "tab-restore", "on disk");
+    let session_path = temp_markdown_path("session")
+        .with_extension("dir")
+        .join("session.json");
+    cx.update(|cx| cx.set_global(SessionStore::open(&session_path).expect("open session")));
+
+    let window =
+        cx.update(|cx| crate::app_menu::open_editor_window(cx, "unsaved draft".to_string(), None));
+    window
+        .update(cx, |editor, window, cx| {
+            editor.mark_dirty(cx);
+            editor.open_path_in_tab(saved_path.clone(), window, cx);
+            assert!(editor.on_window_should_close(window, cx));
+            assert!(!editor.show_unsaved_changes_dialog);
+            window.remove_window();
+        })
+        .expect("editor window");
+    cx.run_until_parked();
+
+    // Simulate the next launch.
+    cx.update(|cx| {
+        cx.remove_global::<SessionStore>();
+        cx.set_global(SessionStore::open(&session_path).expect("reopen session"));
+        assert!(crate::app_menu::restore_session_windows(cx));
+    });
+    cx.run_until_parked();
+
+    let restored = cx.update(|cx| cx.windows()[0].downcast::<Editor>().expect("editor"));
+    restored
+        .update(cx, |editor, window, cx| {
+            assert_eq!(editor.tab_strip.tabs.len(), 2);
+            assert_eq!(editor.file_path.as_ref(), Some(&saved_path));
+            assert_eq!(editor.document.markdown_text(cx), "on disk");
+
+            editor.activate_tab(0, window, cx);
+            assert_eq!(editor.document.markdown_text(cx), "unsaved draft");
+            assert!(editor.document_dirty);
+        })
+        .expect("restored window");
+
+    let _ = fs::remove_dir_all(session_path.parent().expect("session dir"));
+}
+
+#[gpui::test]
+async fn edits_reach_the_session_without_closing(cx: &mut TestAppContext) {
+    init_editor_test_app(cx);
+    let session_path = temp_markdown_path("autosave")
+        .with_extension("dir")
+        .join("session.json");
+    cx.update(|cx| cx.set_global(SessionStore::open(&session_path).expect("open session")));
+    let (editor, cx) =
+        cx.add_window_view(|_window, cx| Editor::from_markdown(cx, "typed".to_string(), None));
+
+    editor.update(cx, |editor, cx| editor.mark_dirty(cx));
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+
+    let written = fs::read_to_string(&session_path).expect("session written");
+    assert!(written.contains("\"typed\""));
+    let _ = fs::remove_dir_all(session_path.parent().expect("session dir"));
 }
 
 #[gpui::test]

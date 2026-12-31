@@ -1,8 +1,8 @@
 //! Velotype - a block-based Markdown editor built with GPUI.
 //!
-//! Reads file paths from command-line arguments and opens one GPUI window per
-//! file. With no arguments, startup preferences select a recent file or an
-//! empty document; macOS open-file events can replace that startup choice.
+//! Restores the tabs of the previous launch, then opens file paths from the
+//! command line as tabs. With neither, startup preferences select a recent file
+//! or an empty document; macOS open-file events can replace that startup choice.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -31,6 +31,7 @@ mod fonts;
 mod i18n;
 mod ime;
 mod net;
+mod session;
 mod text_offsets;
 mod theme;
 mod updater;
@@ -238,16 +239,23 @@ fn main() {
         ThemeManager::init_with_theme_id(cx, &preferences.default_theme_id);
         fonts::FontSettings::init(cx, preferences.fonts.clone());
         config::EditorSettings::init(cx, preferences.show_table_headers);
+        config::MenuBarVisibility::init(cx, preferences.show_menu_bar);
         net::install_http_client(cx);
         init_editor(cx, &preferences.keybindings);
         init_app_menu(cx);
         updater::init(cx, preferences.auto_download_updates, startup_update_error);
 
+        match session::SessionStore::open_default() {
+            Ok(store) => cx.set_global(store),
+            Err(err) => eprintln!("tabs will not be restored: {err:#}"),
+        }
+        let restored = app_menu::restore_session_windows(cx);
+
         #[cfg(target_os = "macos")]
         cx.spawn(async move |cx| {
             while let Some(path) = open_file_rx.next().await {
                 let _ = cx.update(move |cx| {
-                    if let Err(err) = app_menu::open_file_in_new_window(cx, &path) {
+                    if let Err(err) = app_menu::open_file(cx, &path) {
                         eprintln!("failed to open '{}': {err}", path.display());
                     }
                 });
@@ -256,6 +264,10 @@ fn main() {
         .detach();
 
         if input_paths.is_empty() {
+            if restored {
+                return;
+            }
+
             #[cfg(target_os = "macos")]
             {
                 let startup_open = preferences.startup_open;
@@ -302,7 +314,7 @@ fn main() {
                     String::new()
                 }
             };
-            open_editor_window(cx, markdown, Some(absolute_path));
+            app_menu::show_document(cx, markdown, absolute_path);
         }
         app_menu::install_menus(cx);
         cx.refresh_windows();

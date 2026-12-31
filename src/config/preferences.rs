@@ -162,6 +162,8 @@ pub(crate) struct AppPreferences {
     pub(crate) default_theme_id: String,
     /// Whether table top rows receive header styling.
     pub(crate) show_table_headers: bool,
+    /// Whether the in-window menu bar is shown. Ignored on macOS.
+    pub(crate) show_menu_bar: bool,
     /// Storage policy for images inserted from the clipboard.
     pub(crate) image_paste_behavior: ImagePasteBehavior,
     /// Last chosen local policy used when a PicGo upload fails.
@@ -186,6 +188,7 @@ impl Default for AppPreferences {
             default_language_id: DEFAULT_LANGUAGE_ID.into(),
             default_theme_id: DEFAULT_THEME_ID.into(),
             show_table_headers: true,
+            show_menu_bar: true,
             image_paste_behavior: ImagePasteBehavior::None,
             image_paste_fallback: ImagePasteBehavior::None,
             picgo_server_url: DEFAULT_PICGO_SERVER_URL.into(),
@@ -209,6 +212,34 @@ struct StatusBarSettings {
     status_bar_show_sidebar_toggle: bool,
     /// Visibility of the source/rendered mode switch.
     status_bar_show_mode_switch: bool,
+}
+
+/// Menu bar visibility shared by every window.
+pub(crate) struct MenuBarVisibility(bool);
+
+impl Global for MenuBarVisibility {}
+
+impl MenuBarVisibility {
+    pub(crate) fn init(cx: &mut App, visible: bool) {
+        cx.set_global(Self(visible));
+    }
+
+    /// Defaults to visible when the global is not installed.
+    pub(crate) fn get(cx: &App) -> bool {
+        cx.try_global::<Self>().is_none_or(|state| state.0)
+    }
+
+    /// Flips visibility in every window and persists the choice.
+    pub(crate) fn toggle(cx: &mut App) {
+        let visible = !Self::get(cx);
+        cx.set_global(Self(visible));
+        if let Err(err) = update_app_preferences(|preferences| {
+            preferences.show_menu_bar = visible;
+        }) {
+            eprintln!("failed to save menu bar preference: {err}");
+        }
+        cx.refresh_windows();
+    }
 }
 
 /// Runtime-accessible editor settings mirrored from [`AppPreferences`] so the
@@ -356,6 +387,8 @@ struct StartupPreferencesFile {
 struct EditorPreferencesFile {
     /// Whether to style the first table row as a header.
     show_table_headers: bool,
+    /// Whether the in-window menu bar is shown.
+    show_menu_bar: bool,
     /// Serialized clipboard image storage policy.
     image_paste_behavior: String,
     /// Persisted local fallback policy for PicGo failures.
@@ -425,6 +458,7 @@ impl From<&AppPreferences> for PreferencesFile {
             },
             editor: EditorPreferencesFile {
                 show_table_headers: value.show_table_headers,
+                show_menu_bar: value.show_menu_bar,
                 image_paste_behavior: value.image_paste_behavior.as_str().into(),
                 image_paste_fallback: value.image_paste_fallback.local_only().as_str().into(),
                 picgo_server_url: value.picgo_server_url.clone(),
@@ -520,6 +554,11 @@ fn app_preferences_from_toml_value(
     let show_table_headers = value
         .get("editor")
         .and_then(|editor| editor.get("show_table_headers"))
+        .and_then(|value| value.as_bool())
+        .unwrap_or(true);
+    let show_menu_bar = value
+        .get("editor")
+        .and_then(|editor| editor.get("show_menu_bar"))
         .and_then(|value| value.as_bool())
         .unwrap_or(true);
     let image_paste_behavior = value
@@ -619,6 +658,7 @@ fn app_preferences_from_toml_value(
         default_language_id,
         default_theme_id,
         show_table_headers,
+        show_menu_bar,
         image_paste_behavior,
         image_paste_fallback,
         picgo_server_url,
@@ -1998,6 +2038,11 @@ impl PreferencesWindow {
                 strings.preferences_shortcut_quit_application.clone()
             }
             ShortcutCommand::CloseWindow => strings.preferences_shortcut_close_window.clone(),
+            ShortcutCommand::NewTab => strings.preferences_shortcut_new_tab.clone(),
+            ShortcutCommand::CloseTab => strings.preferences_shortcut_close_tab.clone(),
+            ShortcutCommand::NextTab => strings.preferences_shortcut_next_tab.clone(),
+            ShortcutCommand::PreviousTab => strings.preferences_shortcut_previous_tab.clone(),
+            ShortcutCommand::ToggleMenuBar => strings.menu_toggle_menu_bar.clone(),
             ShortcutCommand::DismissTransientUi => {
                 strings.preferences_shortcut_dismiss_transient_ui.clone()
             }
@@ -3080,6 +3125,7 @@ mod tests {
             default_language_id: "zh-CN".into(),
             default_theme_id: "velotype-light".into(),
             show_table_headers: false,
+            show_menu_bar: false,
             image_paste_behavior: ImagePasteBehavior::CopyToAssetsFolder,
             image_paste_fallback: ImagePasteBehavior::CopyToAssetsFolder,
             picgo_server_url: DEFAULT_PICGO_SERVER_URL.into(),
@@ -3174,6 +3220,7 @@ mod tests {
             default_language_id: "zh-CN".into(),
             default_theme_id: "velotype".into(),
             show_table_headers: true,
+            show_menu_bar: false,
             image_paste_behavior: ImagePasteBehavior::None,
             image_paste_fallback: ImagePasteBehavior::None,
             picgo_server_url: DEFAULT_PICGO_SERVER_URL.into(),
